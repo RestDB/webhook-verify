@@ -60,11 +60,19 @@ export const svix: ProviderVerifier = {
     }
 
     // Svix secrets are base64 encoded and prefixed with "whsec_"
-    let secretKey: Buffer;
-    if (secret.startsWith('whsec_')) {
-      secretKey = Buffer.from(secret.slice(6), 'base64');
-    } else {
-      secretKey = Buffer.from(secret, 'base64');
+    // Buffer.from(x, 'base64') silently drops characters that aren't base64, so a
+    // placeholder like "whsec_..." would decode to an empty key that anyone can sign
+    // with. Require real base64 and a key of at least 16 bytes (Svix and Clerk use 24-32).
+    const trimmed = secret.trim();
+    const encoded = trimmed.startsWith('whsec_') ? trimmed.slice(6) : trimmed;
+    // (URL-safe base64 is accepted too.) An all-zero key is refused: HMAC zero-pads
+    // keys, so it signs like the empty key.
+    if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(encoded)) {
+      return false;
+    }
+    const secretKey = Buffer.from(encoded, 'base64');
+    if (secretKey.length < 16 || secretKey.every((b) => b === 0)) {
+      return false;
     }
 
     // Compute expected signature

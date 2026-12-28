@@ -45,14 +45,15 @@ export const sendgrid: ProviderVerifier = {
       return false;
     }
 
-    // Validate timestamp if present
-    if (timestamp && !isTimestampValid(timestamp, tolerance)) {
+    // The timestamp is required: without it the signed data is the body alone, and an
+    // old capture can be replayed with the timestamp moved into the body.
+    if (!timestamp || !isTimestampValid(timestamp, tolerance)) {
       return false;
     }
 
     try {
       const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-      const signedPayload = timestamp ? `${timestamp}${payloadString}` : payloadString;
+      const signedPayload = `${timestamp}${payloadString}`;
 
       // SendGrid uses ECDSA with P-256 curve
       const key = createPublicKey(publicKey);

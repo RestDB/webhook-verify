@@ -60,7 +60,7 @@ function verifyHmac(
   secret: string | Buffer,
   options: HmacOptions = {}
 ): boolean {
-  if (!payload || !signature || !secret) {
+  if (!payload || !signature || !secret || secret.length === 0) {
     return false;
   }
 
@@ -136,7 +136,7 @@ function verifyHmacWithTimestamp(
   timestamp: number | string,
   options: TimestampHmacOptions = {}
 ): boolean {
-  if (!payload || !signature || !secret || !timestamp) {
+  if (!payload || !signature || !secret || secret.length === 0 || !timestamp) {
     return false;
   }
 

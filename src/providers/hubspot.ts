@@ -49,6 +49,11 @@ export const hubspot: ProviderVerifier = {
 
     // Validate timestamp (HubSpot uses milliseconds)
     const tolerance = opts?.tolerance ?? 300;
+    // All digits only: parseInt('B123') is NaN, and NaN passes the check below. The
+    // signed string has no delimiter, so part of the body could be moved into the header.
+    if (!/^\d+$/.test(timestamp)) {
+      return false;
+    }
     const timestampNum = parseInt(timestamp, 10);
     const now = Date.now();
 

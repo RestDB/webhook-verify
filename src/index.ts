@@ -62,22 +62,13 @@ export function verify(
     signature = sigData.signature;
   }
 
-  // Try the primary secret first
-  if (verifier.verify(payload, signature, secret, options)) {
-    return true;
-  }
-
-  // If primary secret failed and additionalSecrets provided, try each one
-  const additionalSecrets = options?.additionalSecrets;
-  if (additionalSecrets && additionalSecrets.length > 0) {
-    for (const altSecret of additionalSecrets) {
-      if (verifier.verify(payload, signature, altSecret, options)) {
-        return true;
-      }
-    }
-  }
-
-  return false;
+  // The primary secret first, then additionalSecrets. An empty or missing secret is
+  // skipped: an HMAC keyed with '' is something anyone can compute. (A Buffer secret
+  // from an untyped caller still works.) additionalSecrets must be an
+  // array: a string would be spread into one-character secrets.
+  const extra = Array.isArray(options?.additionalSecrets) ? options.additionalSecrets : [];
+  const secrets = [secret, ...extra].filter((s) => s != null && s.length > 0);
+  return secrets.some((s) => verifier.verify(payload, signature, s, options));
 }
 
 /**

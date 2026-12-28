@@ -142,9 +142,13 @@ export function isTimestampValid(
   timestamp: number | string,
   toleranceSeconds: number = 300
 ): boolean {
+  // A string must be all digits: parseInt would read "1700000000abc" as a timestamp.
+  if (typeof timestamp === 'string' && !/^\d+$/.test(timestamp)) {
+    return false;
+  }
   const ts = typeof timestamp === 'string' ? parseInt(timestamp, 10) : timestamp;
 
-  if (isNaN(ts) || ts <= 0) {
+  if (!Number.isFinite(ts) || ts <= 0) {
     return false;
   }
 

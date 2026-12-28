@@ -59,6 +59,10 @@ export const crystallize: ProviderVerifier = {
       throw new Error('Crystallize verification requires url option');
     }
 
+    if (!signature || !secret) {
+      return false;
+    }
+
     const method = opts.method || 'POST';
     const body = typeof payload === 'string' ? payload : payload.toString('utf8');
 
@@ -68,12 +72,12 @@ export const crystallize: ProviderVerifier = {
       return false;
     }
 
-    // Check JWT expiration
-    if (jwtPayload.exp && typeof jwtPayload.exp === 'number') {
-      const now = Math.floor(Date.now() / 1000);
-      if (now > jwtPayload.exp) {
-        return false;
-      }
+    // Check JWT expiration: a token without a numeric exp never expires, so refuse it
+    if (typeof jwtPayload.exp !== 'number' || !Number.isFinite(jwtPayload.exp)) {
+      return false;
+    }
+    if (Math.floor(Date.now() / 1000) > jwtPayload.exp) {
+      return false;
     }
 
     // Extract HMAC from JWT payload
