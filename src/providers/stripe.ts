@@ -1,4 +1,4 @@
-import { computeHmacHex, secureCompare, isTimestampValid } from '../utils/crypto.js';
+import { computeHmacHex, secureCompare, isTimestampValid, concatBytes } from '../utils/crypto.js';
 import type { ProviderVerifier, TimestampOptions } from '../types.js';
 
 /**
@@ -43,8 +43,7 @@ export const stripe: ProviderVerifier = {
     }
 
     // Compute expected signature
-    const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-    const signedPayload = `${timestamp}.${payloadString}`;
+    const signedPayload = concatBytes(`${timestamp}.`, payload);
     const expectedSig = computeHmacHex('sha256', secret, signedPayload);
 
     // Check if any of the signatures match

@@ -1,5 +1,5 @@
 import { createHmac } from 'crypto';
-import { secureCompare } from '../utils/crypto.js';
+import { secureCompare, concatBytes } from '../utils/crypto.js';
 import type { ProviderVerifier } from '../types.js';
 import { requireUrlOption, checkMethodOption } from '../utils/options.js';
 
@@ -69,8 +69,7 @@ export const hubspot: ProviderVerifier = {
     }
 
     // Compute expected signature: base64(HMACSHA256(method + uri + body + timestamp))
-    const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-    const signedPayload = method + url + payloadString + timestamp;
+    const signedPayload = concatBytes(method + url, payload, timestamp);
     const computed = createHmac('sha256', secret).update(signedPayload).digest('base64');
 
     return secureCompare(computed, sig);

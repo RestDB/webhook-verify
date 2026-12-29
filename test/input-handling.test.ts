@@ -128,6 +128,40 @@ describe('#6: hardening', () => {
     assert.strictEqual(verify('github', parsed, objSig, secret), false);
   });
 
+  it('a Buffer payload with invalid UTF-8 is verified over its exact bytes', () => {
+    const raw = Buffer.from([0x7b, 0xff, 0xfe, 0x7d]); // "{", invalid bytes, "}"
+    assert.strictEqual(verify('stripe', raw, stripeSig(raw), secret), true);
+    // The lossy decode (U+FFFD) would be a different message
+    const lossy = raw.toString('utf8');
+    assert.strictEqual(verify('stripe', raw, stripeSig(lossy), secret), false);
+  });
+
+  it('slack, svix, zendesk, square, hubspot and segment sign the exact bytes of a Buffer body', () => {
+    const raw = Buffer.from([0x7b, 0xc3, 0x28, 0x7d]); // invalid UTF-8 sequence
+    const ts = now();
+    const mac = (alg: string, key: string | Buffer, ...parts: Array<string | Buffer>) =>
+      createHmac(alg, key).update(Buffer.concat(parts.map((p) => Buffer.from(p)))).digest();
+    const url = 'https://example.com/hook';
+
+    const slackSig = `v0=${mac('sha256', secret, `v0:${ts}:`, raw).toString('hex')},t=${ts}`;
+    assert.strictEqual(verify('slack', raw, slackSig, secret), true);
+
+    const svixKey = Buffer.from('0123456789abcdef0123456789abcdef');
+    const svixSig = `v1,${mac('sha256', svixKey, `msg_1.${ts}.`, raw).toString('base64')},t=${ts},id=msg_1`;
+    assert.strictEqual(verify('svix', raw, svixSig, `whsec_${svixKey.toString('base64')}`), true);
+
+    const zts = new Date().toISOString();
+    assert.strictEqual(verify('zendesk', raw, `${mac('sha256', secret, zts, raw).toString('base64')},t=${zts}`, secret), true);
+
+    assert.strictEqual(verify('square', raw, mac('sha256', secret, url, raw).toString('base64'), secret, { url }), true);
+
+    const hts = String(Date.now());
+    const hubSig = `${mac('sha256', secret, `POST${url}`, raw, hts).toString('base64')},t=${hts}`;
+    assert.strictEqual(verify('hubspot', raw, hubSig, secret, { url }), true);
+
+    assert.strictEqual(verify('segment', raw, mac('sha1', secret, raw).toString('hex'), secret), true);
+  });
+
   it('a non-finite or negative tolerance throws', () => {
     for (const tolerance of [Infinity, -Infinity, NaN, -1, '300']) {
       assert.throws(

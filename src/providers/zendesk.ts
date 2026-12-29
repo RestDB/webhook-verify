@@ -1,5 +1,5 @@
 import { createHmac } from 'crypto';
-import { secureCompare } from '../utils/crypto.js';
+import { secureCompare, concatBytes } from '../utils/crypto.js';
 import type { ProviderVerifier } from '../types.js';
 
 /**
@@ -52,8 +52,7 @@ export const zendesk: ProviderVerifier = {
     }
 
     // Compute expected signature: base64(HMACSHA256(timestamp + body))
-    const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-    const signedPayload = timestamp + payloadString;
+    const signedPayload = concatBytes(timestamp, payload);
     const computed = createHmac('sha256', secret).update(signedPayload).digest('base64');
 
     return secureCompare(computed, sig);

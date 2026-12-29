@@ -1,5 +1,5 @@
 import { createHmac } from 'crypto';
-import { secureCompare } from '../utils/crypto.js';
+import { secureCompare, toBuffer } from '../utils/crypto.js';
 import type { ProviderVerifier } from '../types.js';
 
 /**
@@ -17,8 +17,7 @@ export const segment: ProviderVerifier = {
     }
 
     // Compute expected signature: hex(HMACSHA1(body))
-    const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-    const computed = createHmac('sha1', secret).update(payloadString).digest('hex');
+    const computed = createHmac('sha1', secret).update(toBuffer(payload)).digest('hex');
 
     return secureCompare(computed, signature.toLowerCase());
   },

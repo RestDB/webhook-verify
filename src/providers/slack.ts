@@ -1,4 +1,4 @@
-import { computeHmacHex, secureCompare, isTimestampValid } from '../utils/crypto.js';
+import { computeHmacHex, secureCompare, isTimestampValid, concatBytes } from '../utils/crypto.js';
 import type { ProviderVerifier, TimestampOptions } from '../types.js';
 
 /**
@@ -57,8 +57,7 @@ export const slack: ProviderVerifier = {
     }
 
     // Compute expected signature
-    const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-    const baseString = `v0:${timestamp}:${payloadString}`;
+    const baseString = concatBytes(`v0:${timestamp}:`, payload);
     const expectedSig = computeHmacHex('sha256', secret, baseString);
 
     return secureCompare(`v0=${expectedSig}`, `v0=${sig.toLowerCase()}`);
