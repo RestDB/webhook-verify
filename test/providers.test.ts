@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
+import { createHash, createHmac, createSign, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { verify, getSignature } from '../src/index.js';
 
 // Tests for the providers fixed in #4. Every expected signature is computed here
@@ -53,5 +53,57 @@ describe('Discord (Ed25519)', () => {
   it('getSignature formats the Discord headers', () => {
     const data = getSignature('discord', { 'X-Signature-Ed25519': 'ab', 'X-Signature-Timestamp': '1' });
     assert.strictEqual(data?.signature, 'ab,t=1');
+  });
+});
+
+describe('Paddle Billing (HMAC-SHA256)', () => {
+  // https://developer.paddle.com/webhooks/signature-verification
+  // An endpoint secret key in Paddle's format, built at runtime
+  const secret = ['pdl', 'ntfset', '01abcdefghijklmnopqrstuvwx', 'Zm9vYmFyYmF6cXV4'].join('_');
+  const body = '{"event_id":"evt_01","event_type":"transaction.completed","data":{"note":"$& ok"}}';
+  const h1 = (ts: number | string, b: string | Buffer, key = secret) =>
+    createHmac('sha256', key).update(Buffer.concat([Buffer.from(`${ts}:`), Buffer.from(b)])).digest('hex');
+
+  it('verifies a genuine webhook from the headers object', () => {
+    const ts = now();
+    const headers = { 'paddle-signature': `ts=${ts};h1=${h1(ts, body)}` };
+    assert.strictEqual(verify('paddle', body, headers, secret), true);
+  });
+
+  it('accepts a match on any h1 during secret rotation', () => {
+    const ts = now();
+    const oldSig = h1(ts, body, 'old-secret');
+    const newSig = h1(ts, body);
+    assert.strictEqual(verify('paddle', body, `ts=${ts};h1=${newSig};h1=${oldSig}`, secret), true);
+    assert.strictEqual(verify('paddle', body, `ts=${ts};h1=${oldSig};h1=${newSig}`, secret), true);
+    assert.strictEqual(verify('paddle', body, `ts=${ts};h1=${oldSig}`, secret), false);
+  });
+
+  it('verifies a Buffer body', () => {
+    const ts = now();
+    assert.strictEqual(verify('paddle', Buffer.from(body), `ts=${ts};h1=${h1(ts, body)}`, secret), true);
+  });
+
+  it('rejects a tampered body or a wrong secret', () => {
+    const ts = now();
+    const header = `ts=${ts};h1=${h1(ts, body)}`;
+    assert.strictEqual(verify('paddle', body.replace('01', '02'), header, secret), false);
+    assert.strictEqual(verify('paddle', body, header, 'another-secret'), false);
+  });
+
+  it('enforces the timestamp with the tolerance option (default 300s)', () => {
+    const old = now() - 400;
+    const header = `ts=${old};h1=${h1(old, body)}`;
+    assert.strictEqual(verify('paddle', body, header, secret), false);
+    assert.strictEqual(verify('paddle', body, header, secret, { tolerance: 600 }), true);
+    const recent = now() - 30;
+    assert.strictEqual(verify('paddle', body, `ts=${recent};h1=${h1(recent, body)}`, secret, { tolerance: 5 }), false);
+  });
+
+  it('returns false for a malformed header', () => {
+    const ts = now();
+    for (const header of [`h1=${h1(ts, body)}`, `ts=${ts}`, `ts=abc;h1=${h1('abc', body)}`, `ts=${ts};ts=${ts};h1=${h1(ts, body)}`]) {
+      assert.strictEqual(verify('paddle', body, header, secret), false, header);
+    }
   });
 });
