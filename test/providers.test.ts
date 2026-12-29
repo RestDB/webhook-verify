@@ -377,3 +377,38 @@ describe('Linear webhookTimestamp (#6)', () => {
     assert.strictEqual(verify('linear', body, sig(body + ' '), secret), false);
   });
 });
+
+describe('HubSpot v3 URI decoding (#6)', () => {
+  // https://developers.hubspot.com/docs/api/webhooks/validating-requests
+  const secret = 'hubspot-app-secret';
+  const body = '{"eventType":"contact.creation"}';
+  const sign = (method: string, uri: string, ts: string) =>
+    createHmac('sha256', secret).update(method + uri + body + ts).digest('base64');
+
+  it('decodes the listed characters in the request URI before signing', () => {
+    const ts = String(Date.now());
+    const received = 'https://example.com/hook?email=a%40b.com&next=%2Fhome%3Fx%3D1&list=%28a%2Cb%29%3B%21%24%27%2a';
+    // HubSpot signs the decoded form
+    const decoded = "https://example.com/hook?email=a@b.com&next=/home?x%3D1&list=(a,b);!$'*";
+    assert.strictEqual(
+      decoded,
+      received.replace(/%(3A|2F|3F|40|21|24|27|28|29|2A|2C|3B)/gi, (m) => decodeURIComponent(m))
+    );
+    const sig = sign('POST', decoded, ts);
+    assert.strictEqual(verify('hubspot', body, { 'x-hubspot-signature-v3': sig, 'x-hubspot-request-timestamp': ts }, secret, { url: received }), true);
+  });
+
+  it('does not decode other escapes (%3D, %20, %25)', () => {
+    const ts = String(Date.now());
+    const received = 'https://example.com/hook?q=a%3Db%20c%25';
+    assert.strictEqual(verify('hubspot', body, `${sign('POST', received, ts)},t=${ts}`, secret, { url: received }), true);
+    const overDecoded = 'https://example.com/hook?q=a=b c%';
+    assert.strictEqual(verify('hubspot', body, `${sign('POST', overDecoded, ts)},t=${ts}`, secret, { url: received }), false);
+  });
+
+  it('an already-decoded URI still verifies', () => {
+    const ts = String(Date.now());
+    const uri = 'https://example.com/hook?email=a@b.com';
+    assert.strictEqual(verify('hubspot', body, `${sign('POST', uri, ts)},t=${ts}`, secret, { url: uri }), true);
+  });
+});
