@@ -102,7 +102,7 @@ export function isProviderSupported(provider: string): provider is Provider {
 }
 
 // Re-export types
-export type { Provider, VerifyOptions, BaseOptions, TimestampOptions, TwilioOptions, CrystallizeOptions, SquareOptions, HubSpotOptions, VippsOptions } from './types.js';
+export type { Provider, VerifyOptions, BaseOptions, TimestampOptions, TwilioOptions, MailchimpOptions, CrystallizeOptions, SquareOptions, HubSpotOptions, VippsOptions } from './types.js';
 
 export { WebhookConfigError } from './errors.js';
 

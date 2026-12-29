@@ -107,3 +107,61 @@ describe('Paddle Billing (HMAC-SHA256)', () => {
     }
   });
 });
+
+describe('Mailchimp Transactional / Mandrill (HMAC-SHA1)', () => {
+  // https://mailchimp.com/developer/transactional/guides/track-respond-activity-webhooks/
+  const key = 'mandrill-webhook-key';
+  const url = 'https://example.com/webhooks/mandrill?src=test';
+  const events = JSON.stringify([{ event: 'send', msg: { email: 'a+b@example.com', subject: 'Hi & bye' } }]);
+  const formBody = new URLSearchParams({ mandrill_events: events }).toString();
+
+  // Mailchimp's documented algorithm: URL + each key and value, keys sorted
+  const mandrillSig = (params: Record<string, string>, webhookUrl = url, k = key) => {
+    let data = webhookUrl;
+    for (const name of Object.keys(params).sort()) data += name + params[name];
+    return createHmac('sha1', k).update(data).digest('base64');
+  };
+
+  it('verifies a genuine webhook from the headers object', () => {
+    const headers = { 'X-Mandrill-Signature': mandrillSig({ mandrill_events: events }) };
+    assert.strictEqual(verify('mailchimp', formBody, headers, key, { url }), true);
+  });
+
+  it('verifies a Buffer body and several POST keys in sorted order', () => {
+    const params = { zeta: '1', mandrill_events: events, Alpha: 'x y' };
+    const body = new URLSearchParams(params).toString();
+    assert.strictEqual(verify('mailchimp', Buffer.from(body), mandrillSig(params), key, { url }), true);
+  });
+
+  it('verifies the connection test (an empty events array)', () => {
+    const body = 'mandrill_events=%5B%5D';
+    assert.strictEqual(verify('mailchimp', body, mandrillSig({ mandrill_events: '[]' }), key, { url }), true);
+  });
+
+  it('rejects a different URL, a tampered body or a wrong key', () => {
+    const sig = mandrillSig({ mandrill_events: events });
+    assert.strictEqual(verify('mailchimp', formBody, sig, key, { url: 'https://example.com/other' }), false);
+    assert.strictEqual(verify('mailchimp', formBody.replace('send', 'open'), sig, key, { url }), false);
+    assert.strictEqual(verify('mailchimp', formBody, sig, 'other-key', { url }), false);
+  });
+
+  it('rejects the old scheme (HMAC-SHA256 over the body)', () => {
+    const old = createHmac('sha256', key).update(formBody).digest('base64');
+    assert.strictEqual(verify('mailchimp', formBody, old, key, { url }), false);
+  });
+
+  it('returns false for a repeated POST key or invalid UTF-8', () => {
+    const sig = mandrillSig({ mandrill_events: events });
+    assert.strictEqual(verify('mailchimp', `${formBody}&mandrill_events=x`, sig, key, { url }), false);
+    assert.strictEqual(verify('mailchimp', Buffer.from([0x61, 0x3d, 0xff]), sig, key, { url }), false);
+  });
+
+  it('throws without the url option', () => {
+    assert.throws(() => verify('mailchimp', formBody, 'x', key), /requires the url option/);
+  });
+
+  it('reads X-Mandrill-Signature', () => {
+    assert.strictEqual(getSignature('mailchimp', { 'x-mandrill-signature': 'abc' })?.signature, 'abc');
+    assert.strictEqual(getSignature('mailchimp', { 'x-mailchimp-signature': 'abc' }), null);
+  });
+});

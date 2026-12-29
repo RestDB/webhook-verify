@@ -156,7 +156,7 @@ const providerHeaders: Record<Provider, (headers: Headers) => SignatureData | nu
   },
 
   mailchimp: (headers) => {
-    const signature = getHeader(headers, 'x-mailchimp-signature');
+    const signature = getHeader(headers, 'x-mandrill-signature');
     if (!signature) return null;
     return { signature, rawSignature: signature };
   },
@@ -313,7 +313,7 @@ export function getHeaderNames(provider: Provider): Record<string, string> {
     sendgrid: { signature: 'x-twilio-email-event-webhook-signature', timestamp: 'x-twilio-email-event-webhook-timestamp' },
     paddle: { signature: 'paddle-signature' },
     intercom: { signature: 'x-hub-signature' },
-    mailchimp: { signature: 'x-mailchimp-signature' },
+    mailchimp: { signature: 'x-mandrill-signature' },
     gitlab: { token: 'x-gitlab-token', event: 'x-gitlab-event' },
     homeassistant: { token: 'x-ha-secret' },
     typeform: { signature: 'typeform-signature' },

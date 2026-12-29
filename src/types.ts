@@ -59,6 +59,17 @@ export interface TwilioOptions extends BaseOptions {
 }
 
 /**
+ * Mailchimp Transactional (Mandrill) options requiring the webhook URL
+ */
+export interface MailchimpOptions extends BaseOptions {
+  /**
+   * The webhook URL exactly as entered in Mailchimp Transactional
+   * (required: it is part of the signed data)
+   */
+  url: string;
+}
+
+/**
  * Crystallize-specific options requiring URL and method
  */
 export interface CrystallizeOptions extends BaseOptions {
@@ -122,7 +133,7 @@ export interface VippsOptions extends BaseOptions {
 /**
  * Provider-specific verification options
  */
-export type VerifyOptions = BaseOptions | TimestampOptions | TwilioOptions | CrystallizeOptions | SquareOptions | HubSpotOptions | VippsOptions;
+export type VerifyOptions = BaseOptions | TimestampOptions | TwilioOptions | MailchimpOptions | CrystallizeOptions | SquareOptions | HubSpotOptions | VippsOptions;
 
 /**
  * Internal interface for provider verification functions

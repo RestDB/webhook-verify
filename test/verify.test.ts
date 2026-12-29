@@ -346,20 +346,6 @@ describe('webhook-verify', () => {
     });
   });
 
-  describe('Mailchimp', () => {
-    const secret = 'test-secret';
-    const payload = '{"type":"subscribe"}';
-
-    function generateMailchimpSignature(body: string, key: string): string {
-      return createHmac('sha256', key).update(body).digest('base64');
-    }
-
-    it('should verify valid signature', () => {
-      const signature = generateMailchimpSignature(payload, secret);
-      assert.strictEqual(verify('mailchimp', payload, signature, secret), true);
-    });
-  });
-
   describe('Typeform', () => {
     const secret = 'test-secret';
     const payload = '{"form_response":{}}';
