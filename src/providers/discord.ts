@@ -1,51 +1,45 @@
-import { verifyEd25519 } from '../utils/crypto.js';
-import type { ProviderVerifier, TimestampOptions } from '../types.js';
+import { verifyEd25519, concatBytes } from '../utils/crypto.js';
+import type { ProviderVerifier } from '../types.js';
 
 /**
  * Discord webhook/interaction verification
  *
  * Discord sends interactions with:
- * - X-Signature-Ed25519: Hex-encoded Ed25519 signature
- * - X-Signature-Timestamp: Unix timestamp
+ * - X-Signature-Ed25519: hex-encoded Ed25519 signature
+ * - X-Signature-Timestamp: timestamp
  *
- * The signature is computed over timestamp + body.
+ * The signature is Ed25519 over the timestamp followed by the raw body.
+ * The secret is the application's public key from the Developer Portal: 32 bytes,
+ * hex-encoded.
  *
  * For this library, pass signature in format: "<signature>,t=<timestamp>"
- * The secret should be the application's public key.
+ * (passing the headers object to verify() does this for you).
  *
- * @see https://discord.com/developers/docs/interactions/receiving-and-responding#security-and-authorization
+ * @see https://docs.discord.com/developers/interactions/overview (Setting Up an Endpoint: Validating Security Request Headers)
  */
 export const discord: ProviderVerifier = {
-  verify(payload, signature, publicKey, options?) {
+  verify(payload, signature, publicKey) {
     if (!payload || !signature || !publicKey) {
       return false;
     }
 
-    // Parse signature and timestamp
+    // Parse "<signature>,t=<timestamp>"
     let sig: string | undefined;
     let timestamp: string | undefined;
 
-    if (signature.includes(',')) {
-      const parts = signature.split(',');
-      for (const part of parts) {
-        if (part.startsWith('t=')) {
-          timestamp = part.slice(2);
-        } else {
-          sig = part;
-        }
+    for (const part of signature.split(',')) {
+      if (part.startsWith('t=')) {
+        timestamp = part.slice(2);
+      } else {
+        sig = part;
       }
-    } else {
-      sig = signature;
     }
 
     if (!sig || !timestamp) {
       return false;
     }
 
-    // Build the message to verify
-    const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-    const message = timestamp + payloadString;
-
-    return verifyEd25519(publicKey, sig, message);
+    // The signed message is timestamp + body, as bytes
+    return verifyEd25519(publicKey, sig, concatBytes(timestamp, payload));
   },
 };
