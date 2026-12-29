@@ -74,13 +74,20 @@ export interface MailchimpOptions extends BaseOptions {
  */
 export interface CrystallizeOptions extends BaseOptions {
   /**
-   * The full URL of the webhook endpoint (required for Crystallize validation)
+   * The full URL of the request, including https:// and any query string
+   * (required for Crystallize validation)
    */
   url: string;
   /**
    * The HTTP method (default: 'POST')
    */
   method?: string;
+  /**
+   * For GET webhooks: the webhook URL as configured in Crystallize. Query
+   * parameters in `url` that are not in `webhookUrl` are then checked as the
+   * payload, as Crystallize's JS API client does.
+   */
+  webhookUrl?: string;
 }
 
 /**

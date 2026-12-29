@@ -165,3 +165,75 @@ describe('Mailchimp Transactional / Mandrill (HMAC-SHA1)', () => {
     assert.strictEqual(getSignature('mailchimp', { 'x-mailchimp-signature': 'abc' }), null);
   });
 });
+
+describe('Crystallize (HS256 JWT + SHA-256 hmac claim)', () => {
+  // https://crystallize.com/docs/developer/apis/signature-verification
+  const signatureSecret = 'crystallize-signature-secret';
+  const url = 'https://example.com/webhooks/crystallize';
+  const body = '{"item":{"id":"abc","name":"Price $& more"}}';
+  const b64url = (v: string | Buffer) => Buffer.from(v).toString('base64url');
+  const hmacClaim = (reqUrl: string, method: string, parsedBody: unknown) =>
+    createHash('sha256').update(JSON.stringify({ url: reqUrl, method, body: parsedBody })).digest('hex');
+  const jwt = (claims: object, key = signatureSecret, header: object = { alg: 'HS256', typ: 'JWT' }) => {
+    const h = b64url(JSON.stringify(header));
+    const p = b64url(JSON.stringify(claims));
+    return `${h}.${p}.${createHmac('sha256', key).update(`${h}.${p}`).digest('base64url')}`;
+  };
+  const token = (overrides: object = {}) =>
+    jwt({ iat: now(), exp: now() + 1, tenantIdentifier: 't', hmac: hmacClaim(url, 'POST', JSON.parse(body)), ...overrides });
+
+  it('verifies a token built the documented way, from the headers object', () => {
+    assert.strictEqual(verify('crystallize', body, { 'x-crystallize-signature': token() }, signatureSecret, { url }), true);
+  });
+
+  it('hashes the parsed body, so whitespace in the raw body does not matter', () => {
+    const spaced = '{ "item": { "id": "abc", "name": "Price $& more" } }';
+    assert.strictEqual(verify('crystallize', Buffer.from(spaced), token(), signatureSecret, { url }), true);
+  });
+
+  it('rejects the old scheme (an HMAC keyed with the secret over the raw body string)', () => {
+    const old = createHmac('sha256', signatureSecret).update(JSON.stringify({ url, method: 'POST', body })).digest('hex');
+    assert.strictEqual(verify('crystallize', body, token({ hmac: old }), signatureSecret, { url }), false);
+  });
+
+  it('rejects a different body, URL or method', () => {
+    assert.strictEqual(verify('crystallize', '{"item":{"id":"xyz"}}', token(), signatureSecret, { url }), false);
+    assert.strictEqual(verify('crystallize', body, token(), signatureSecret, { url: `${url}/x` }), false);
+    assert.strictEqual(verify('crystallize', body, token(), signatureSecret, { url, method: 'PUT' }), false);
+  });
+
+  it('rejects a wrong secret, a tampered JWT signature and alg none / HS512', () => {
+    const t = token();
+    assert.strictEqual(verify('crystallize', body, t, 'other-secret', { url }), false);
+    const flipped = t.slice(0, -2) + (t.endsWith('AA') ? 'AB' : 'AA');
+    assert.strictEqual(verify('crystallize', body, flipped, signatureSecret, { url }), false);
+    const claims = { exp: now() + 1, hmac: hmacClaim(url, 'POST', JSON.parse(body)) };
+    const none = `${b64url(JSON.stringify({ alg: 'none' }))}.${b64url(JSON.stringify(claims))}.x`;
+    assert.strictEqual(verify('crystallize', body, none, signatureSecret, { url }), false);
+    assert.strictEqual(verify('crystallize', body, jwt(claims, signatureSecret, { alg: 'HS512' }), signatureSecret, { url }), false);
+  });
+
+  it('rejects an expired token or one without exp', () => {
+    assert.strictEqual(verify('crystallize', body, token({ exp: now() - 5 }), signatureSecret, { url }), false);
+    assert.strictEqual(verify('crystallize', body, token({ exp: undefined }), signatureSecret, { url }), false);
+  });
+
+  it('returns false for invalid JSON in the body or the JWT', () => {
+    assert.strictEqual(verify('crystallize', '{not json', token(), signatureSecret, { url }), false);
+    assert.strictEqual(verify('crystallize', body, 'a.b.c', signatureSecret, { url }), false);
+    assert.strictEqual(verify('crystallize', body, 'only-one-part', signatureSecret, { url }), false);
+  });
+
+  it('verifies a GET webhook whose payload is in new query parameters (webhookUrl option)', () => {
+    const webhookUrl = 'https://example.com/hook?key=1';
+    const received = 'https://example.com/hook?key=1&id=abc&type=product';
+    const t = token({ hmac: hmacClaim(webhookUrl, 'GET', { id: 'abc', type: 'product' }) });
+    assert.strictEqual(verify('crystallize', '', t, signatureSecret, { url: received, method: 'GET', webhookUrl }), true);
+    assert.strictEqual(verify('crystallize', '', t, signatureSecret, { url: received, method: 'GET' }), false);
+  });
+
+  it('throws without url, or for a webhookUrl that is not a string', () => {
+    assert.throws(() => verify('crystallize', body, token(), signatureSecret), /requires the url option/);
+    assert.throws(() => verify('crystallize', body, token(), signatureSecret, { url, webhookUrl: 1 } as any), /webhookUrl/);
+  });
+});

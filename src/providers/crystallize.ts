@@ -1,61 +1,107 @@
-import { createHmac } from 'crypto';
-import type { ProviderVerifier, CrystallizeOptions } from '../types.js';
+import { createHash, createHmac } from 'crypto';
+import { secureCompare, decodeUtf8Strict } from '../utils/crypto.js';
 import { requireUrlOption, checkMethodOption } from '../utils/options.js';
+import { WebhookConfigError } from '../errors.js';
+import type { ProviderVerifier, CrystallizeOptions } from '../types.js';
 
 /**
- * Decode base64url string
+ * Decode one base64url JWT segment into a JSON object, or null
  */
-function base64UrlDecode(str: string): string {
-  // Convert base64url to base64
-  const base64 = str.replace(/-/g, '+').replace(/_/g, '/');
-  // Add padding if needed
-  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-  return Buffer.from(padded, 'base64').toString('utf8');
+function decodeSegment(segment: string): Record<string, unknown> | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(segment)) {
+    return null;
+  }
+  const json = decodeUtf8Strict(Buffer.from(segment, 'base64url'));
+  if (json === null) {
+    return null;
+  }
+  try {
+    const value: unknown = JSON.parse(json);
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Verify JWT signature using HMAC-SHA256
+ * Verify an HS256 JWT and return its claims, or null. The header must say HS256
+ * (so "none" or another algorithm is refused) and the signature is compared in
+ * constant time.
  */
-function verifyJwt(token: string, secret: string): { valid: boolean; payload?: Record<string, unknown> } {
+function verifyJwt(token: string, secret: string): Record<string, unknown> | null {
   const parts = token.split('.');
-  if (parts.length !== 3) {
-    return { valid: false };
+  if (parts.length !== 3 || parts.some((p) => p.length === 0)) {
+    return null;
   }
-
   const [headerB64, payloadB64, signatureB64] = parts;
 
-  // Verify signature
-  const signatureInput = `${headerB64}.${payloadB64}`;
-  const expectedSignature = createHmac('sha256', secret)
-    .update(signatureInput)
-    .digest('base64url');
-
-  // Compare signatures (timing-safe would be better, but JWT libraries don't typically use it)
-  if (signatureB64 !== expectedSignature) {
-    return { valid: false };
+  const header = decodeSegment(headerB64);
+  if (!header || header.alg !== 'HS256') {
+    return null;
   }
 
-  // Parse payload
+  const expectedSignature = createHmac('sha256', secret).update(`${headerB64}.${payloadB64}`).digest('base64url');
+  if (!secureCompare(expectedSignature, signatureB64)) {
+    return null;
+  }
+
+  return decodeSegment(payloadB64);
+}
+
+/** sha256 hex of JSON.stringify(challenge), as Crystallize computes the hmac claim */
+function challengeHash(challenge: { url: string; method: string; body: unknown }): string {
+  return createHash('sha256').update(JSON.stringify(challenge), 'utf8').digest('hex');
+}
+
+/**
+ * Query parameters in the received URL that are not in the configured webhook URL
+ * (Crystallize adds the GET payload as new query parameters)
+ */
+function newQueryParams(webhookUrl: string, receivedUrl: string): Record<string, string> | null {
   try {
-    const payload = JSON.parse(base64UrlDecode(payloadB64));
-    return { valid: true, payload };
+    const original = new URL(webhookUrl).searchParams;
+    const result: Record<string, string> = {};
+    for (const [key, value] of new URL(receivedUrl).searchParams) {
+      if (!original.has(key)) {
+        result[key] = value;
+      }
+    }
+    return result;
   } catch {
-    return { valid: false };
+    return null;
   }
 }
 
 /**
  * Crystallize webhook signature verification
  *
- * Crystallize uses JWT (HS256) containing an HMAC of the request data.
- * Header: X-Crystallize-Signature
+ * The X-Crystallize-Signature header is a JWT signed with HS256 using the tenant's
+ * signature secret. Its `hmac` claim is a plain (unkeyed) SHA-256 hex digest of
  *
- * @see https://crystallize.com/learn/developer-guides/api-overview/signature-verification
+ *   JSON.stringify({ url, method, body: JSON.parse(rawBody) })
+ *
+ * where url is the full URL of the request and body is null for an empty body.
+ * The token expires about a second after it is issued; a token without a numeric
+ * exp is refused, and an expired one is rejected (no leeway, as in Crystallize's
+ * own verifier).
+ *
+ * For GET webhooks Crystallize appends the payload to the configured URL as query
+ * parameters. Pass the configured URL as `webhookUrl` (and the received URL as
+ * `url`, method 'GET') to check that form as well, as Crystallize's JS API client does.
+ *
+ * Requires the `url` option.
+ *
+ * @see https://crystallize.com/docs/developer/apis/signature-verification
+ * @see createSignatureVerifier in @crystallize/js-api-client
  */
 export const crystallize: ProviderVerifier = {
   validateOptions(options) {
     requireUrlOption(options, 'crystallize');
     checkMethodOption(options, 'crystallize');
+    const webhookUrl = (options as CrystallizeOptions).webhookUrl;
+    if (webhookUrl !== undefined && (typeof webhookUrl !== 'string' || webhookUrl.length === 0)) {
+      throw new WebhookConfigError('crystallize: the webhookUrl option must be a non-empty string');
+    }
   },
 
   verify(payload, signature, secret, options) {
@@ -66,41 +112,52 @@ export const crystallize: ProviderVerifier = {
     }
 
     const method = opts.method || 'POST';
-    const body = typeof payload === 'string' ? payload : payload.toString('utf8');
 
     // Verify the JWT
-    const { valid, payload: jwtPayload } = verifyJwt(signature, secret);
-    if (!valid || !jwtPayload) {
+    const claims = verifyJwt(signature, secret);
+    if (!claims) {
       return false;
     }
 
     // Check JWT expiration: a token without a numeric exp never expires, so refuse it
-    if (typeof jwtPayload.exp !== 'number' || !Number.isFinite(jwtPayload.exp)) {
+    if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) {
       return false;
     }
-    if (Math.floor(Date.now() / 1000) > jwtPayload.exp) {
+    if (Math.floor(Date.now() / 1000) > claims.exp) {
       return false;
     }
 
-    // Extract HMAC from JWT payload
-    const expectedHmac = jwtPayload.hmac;
+    const expectedHmac = claims.hmac;
     if (typeof expectedHmac !== 'string') {
       return false;
     }
 
-    // Create the data object to hash
-    const dataToHash = JSON.stringify({
-      url: opts.url,
-      method: method,
-      body: body,
-    });
+    // The body is parsed: the hash covers JSON.stringify of the parsed value
+    const rawBody = decodeUtf8Strict(payload);
+    if (rawBody === null) {
+      return false;
+    }
+    let body: unknown = null;
+    if (rawBody.length > 0) {
+      try {
+        body = JSON.parse(rawBody);
+      } catch {
+        return false;
+      }
+    }
 
-    // Compute SHA256 hash
-    const computedHmac = createHmac('sha256', secret)
-      .update(dataToHash)
-      .digest('hex');
+    if (secureCompare(challengeHash({ url: opts.url, method, body }), expectedHmac)) {
+      return true;
+    }
 
-    // Compare HMACs
-    return computedHmac === expectedHmac;
+    // GET webhooks: the payload is in the query parameters added to the configured URL
+    if (opts.webhookUrl && method.toLowerCase() === 'get') {
+      const params = newQueryParams(opts.webhookUrl, opts.url);
+      if (params && Object.keys(params).length > 0) {
+        return secureCompare(challengeHash({ url: opts.webhookUrl, method, body: params }), expectedHmac);
+      }
+    }
+
+    return false;
   },
 };
