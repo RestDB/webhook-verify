@@ -280,7 +280,7 @@ describe('webhook-verify', () => {
 
   describe('Linear', () => {
     const secret = 'test-secret';
-    const payload = '{"action":"create"}';
+    const payload = JSON.stringify({ action: 'create', webhookTimestamp: Date.now() });
 
     function generateLinearSignature(body: string, key: string): string {
       return createHmac('sha256', key).update(body).digest('hex');

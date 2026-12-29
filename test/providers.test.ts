@@ -342,3 +342,38 @@ describe('Twilio (#6: sort order, JSON bodies, empty bodies)', () => {
     assert.strictEqual(verify('twilio', Buffer.from([0x61, 0x3d, 0xff]), sig(url), authToken, { url }), false);
   });
 });
+
+describe('Linear webhookTimestamp (#6)', () => {
+  // https://linear.app/developers/webhooks
+  const secret = 'linear-signing-secret';
+  const bodyAt = (ms: unknown) => JSON.stringify({ action: 'create', type: 'Issue', webhookTimestamp: ms });
+  const sig = (b: string) => createHmac('sha256', secret).update(b).digest('hex');
+
+  it('accepts a webhookTimestamp within a minute (the default)', () => {
+    const body = bodyAt(Date.now() - 30_000);
+    assert.strictEqual(verify('linear', body, { 'linear-signature': sig(body) }, secret), true);
+  });
+
+  it('rejects a webhookTimestamp older than a minute by default', () => {
+    const body = bodyAt(Date.now() - 120_000);
+    assert.strictEqual(verify('linear', body, sig(body), secret), false);
+  });
+
+  it('honours the tolerance option (seconds)', () => {
+    const body = bodyAt(Date.now() - 120_000);
+    assert.strictEqual(verify('linear', body, sig(body), secret, { tolerance: 300 }), true);
+    const recent = bodyAt(Date.now() - 30_000);
+    assert.strictEqual(verify('linear', recent, sig(recent), secret, { tolerance: 10 }), false);
+  });
+
+  it('refuses a body without a numeric webhookTimestamp, or that is not JSON', () => {
+    for (const body of [bodyAt(undefined), bodyAt(String(Date.now())), 'not json', 'null']) {
+      assert.strictEqual(verify('linear', body, sig(body), secret), false, body);
+    }
+  });
+
+  it('still rejects a valid timestamp with a wrong signature', () => {
+    const body = bodyAt(Date.now());
+    assert.strictEqual(verify('linear', body, sig(body + ' '), secret), false);
+  });
+});
