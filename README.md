@@ -341,7 +341,7 @@ app.post(
     // Twilio requires the full URL (with query string, including bodySHA256 for
     // JSON webhooks) exactly as configured in Twilio
     const url = `https://${req.headers.host}${req.originalUrl}`;
-    // With express.raw(), an empty body leaves req.body as {}
+    // With express.raw(), an empty body is not a Buffer ({} or undefined)
     const body = Buffer.isBuffer(req.body) ? req.body : '';
     const isValid = verify(
       'twilio',
@@ -757,7 +757,7 @@ characters HubSpot lists (`%3A`, `%2F`, `%3F`, `%40`, `%21`, `%24`, `%27`, `%28`
 `%29`, `%2A`, `%2C`, `%3B`) are decoded before signing, as HubSpot does:
 
 ```typescript
-// With express.raw(), an empty body (e.g. a GET) leaves req.body as {}
+// With express.raw(), an empty body (e.g. a GET) is not a Buffer ({} or undefined)
 const body = Buffer.isBuffer(req.body) ? req.body : '';
 verify('hubspot', body, req.headers, process.env.HUBSPOT_CLIENT_SECRET, {
   url: 'https://example.com/webhook', // fixed, as configured in HubSpot
@@ -765,11 +765,14 @@ verify('hubspot', body, req.headers, process.env.HUBSPOT_CLIENT_SECRET, {
 });
 ```
 
-Pass a fixed, configured webhook URL as `url` (plus the query string HubSpot
-sends, if your endpoint uses one), not one built from the incoming request's
-Host header. HubSpot's signed string has no separators between the URI, the body
-and the timestamp, so letting the request choose the URL lets characters shift
-between them.
+Pass the webhook URL as configured in HubSpot as `url`, not one built from the
+incoming request. HubSpot's signed string has no separators between the URI, the
+body and the timestamp, so the boundary between the end of the URL and the body
+is not covered by the signature: someone who captured a genuine request could
+move characters from its body into the query string (or back) within the
+timestamp window, and it would still verify. With a fixed URL that can't happen.
+If your endpoint must take the query string from the request, don't rely on how
+the query and the body are split, and reject query parameters you don't expect.
 
 ### Vipps URL
 
