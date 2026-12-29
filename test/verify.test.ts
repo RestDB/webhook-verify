@@ -377,7 +377,8 @@ describe('webhook-verify', () => {
       for (const [k, v] of params) {
         sortedParams.push([k, v]);
       }
-      sortedParams.sort((a, b) => a[0].localeCompare(b[0]));
+      // Twilio sorts by code unit (Array#sort), not by locale
+      sortedParams.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
       let signatureBase = reqUrl;
       for (const [k, v] of sortedParams) {

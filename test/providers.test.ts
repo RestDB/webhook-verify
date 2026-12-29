@@ -294,3 +294,51 @@ describe('SendGrid Event Webhook (ECDSA P-256)', () => {
     assert.strictEqual(verify('sendgrid', body, `${sign(old, body)},t=${old}`, dashboardKey), false);
   });
 });
+
+describe('Twilio (#6: sort order, JSON bodies, empty bodies)', () => {
+  // https://www.twilio.com/docs/usage/webhooks/webhooks-security
+  const authToken = 'twilio-auth-token';
+  const url = 'https://example.com/twilio/sms';
+  const sig = (data: string) => createHmac('sha1', authToken).update(Buffer.from(data, 'utf8')).digest('base64');
+
+  it('sorts mixed-case parameter names by code unit (uppercase first)', () => {
+    const body = 'body=hello&From=%2B15550001111&AccountSid=AC1&apiVersion=2010-04-01';
+    // Code-unit order: AccountSid, From, apiVersion, body
+    const expected = sig(`${url}AccountSidAC1From+15550001111apiVersion2010-04-01bodyhello`);
+    assert.strictEqual(verify('twilio', body, expected, authToken, { url }), true);
+    // localeCompare order (AccountSid, apiVersion, body, From) is not what Twilio signs
+    const localeOrder = sig(`${url}AccountSidAC1apiVersion2010-04-01bodyhelloFrom+15550001111`);
+    assert.strictEqual(verify('twilio', body, localeOrder, authToken, { url }), false);
+  });
+
+  it('includes each value of a repeated parameter, sorted', () => {
+    const body = 'MediaUrl=b&To=1&MediaUrl=a';
+    assert.strictEqual(verify('twilio', body, sig(`${url}MediaUrlaMediaUrlbTo1`), authToken, { url }), true);
+  });
+
+  it('verifies a JSON body with bodySHA256 in the URL', () => {
+    const json = '{"event":"call.completed","sid":"CA1"}';
+    const hash = createHash('sha256').update(json).digest('hex');
+    const jsonUrl = `${url}?bodySHA256=${hash}`;
+    assert.strictEqual(verify('twilio', json, { 'x-twilio-signature': sig(jsonUrl) }, authToken, { url: jsonUrl }), true);
+    assert.strictEqual(verify('twilio', Buffer.from(json), sig(jsonUrl), authToken, { url: jsonUrl }), true);
+  });
+
+  it('rejects a JSON body that does not match bodySHA256, even with a valid URL signature', () => {
+    const json = '{"event":"call.completed"}';
+    const hash = createHash('sha256').update(json).digest('hex');
+    const jsonUrl = `${url}?bodySHA256=${hash}`;
+    assert.strictEqual(verify('twilio', '{"event":"forged"}', sig(jsonUrl), authToken, { url: jsonUrl }), false);
+  });
+
+  it('verifies an empty body (the URL alone is signed)', () => {
+    const getUrl = `${url}?CallSid=CA1&From=%2B1555`;
+    assert.strictEqual(verify('twilio', '', sig(getUrl), authToken, { url: getUrl }), true);
+    assert.strictEqual(verify('twilio', Buffer.alloc(0), sig(getUrl), authToken, { url: getUrl }), true);
+    assert.strictEqual(verify('twilio', '', sig(url), authToken, { url: getUrl }), false);
+  });
+
+  it('returns false for invalid UTF-8 in a form body', () => {
+    assert.strictEqual(verify('twilio', Buffer.from([0x61, 0x3d, 0xff]), sig(url), authToken, { url }), false);
+  });
+});
