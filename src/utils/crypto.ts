@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual, createVerify, createPublicKey } from 'crypto';
+import { createHmac, timingSafeEqual, createVerify, createPublicKey, verify as cryptoVerify } from 'crypto';
 import { TextDecoder } from 'util';
 import { WebhookConfigError } from '../errors.js';
 
@@ -153,67 +153,63 @@ export function secureCompareBuffer(a: Buffer, b: Buffer): boolean {
   return timingSafeEqual(a, b);
 }
 
+// SPKI DER prefix for an Ed25519 public key (OID 1.3.101.112), followed by the 32 raw key bytes
+const ED25519_SPKI_PREFIX = Buffer.from([
+  0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+]);
+
 /**
- * Verify Ed25519 signature (used by Discord)
+ * Verify an Ed25519 signature (used by Discord).
+ *
+ * Ed25519 takes no separate digest, so this uses crypto.verify(null, ...):
+ * createVerify('Ed25519') throws ERR_CRYPTO_INVALID_DIGEST on every Node version.
+ *
+ * @param publicKey - hex: the 32-byte raw key (as Discord shows it) or an SPKI DER key
+ * @param signature - hex-encoded 64-byte signature
+ * @param message - the signed bytes
  */
 export function verifyEd25519(
   publicKey: string,
   signature: string,
   message: string | Buffer
 ): boolean {
+  if (!isHex(publicKey) || !isHex(signature) || signature.length !== 128) {
+    return false;
+  }
   try {
-    const key = createPublicKey({
-      key: Buffer.from(publicKey, 'hex'),
-      format: 'der',
-      type: 'spki',
-    });
-
-    const verify = createVerify('Ed25519');
-    verify.update(message);
-    return verify.verify(key, Buffer.from(signature, 'hex'));
-  } catch {
-    // Try raw key format for Ed25519
-    try {
-      // Ed25519 public key in raw format needs to be wrapped in SPKI
-      const rawKey = Buffer.from(publicKey, 'hex');
-      if (rawKey.length !== 32) {
-        return false;
-      }
-
-      // SPKI wrapper for Ed25519 (OID 1.3.101.112)
-      const spkiPrefix = Buffer.from([
-        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-      ]);
-      const spkiKey = Buffer.concat([spkiPrefix, rawKey]);
-
-      const key = createPublicKey({
-        key: spkiKey,
-        format: 'der',
-        type: 'spki',
-      });
-
-      const verify = createVerify('Ed25519');
-      verify.update(message);
-      return verify.verify(key, Buffer.from(signature, 'hex'));
-    } catch {
+    const keyBytes = Buffer.from(publicKey, 'hex');
+    const der = keyBytes.length === 32 ? Buffer.concat([ED25519_SPKI_PREFIX, keyBytes]) : keyBytes;
+    const key = createPublicKey({ key: der, format: 'der', type: 'spki' });
+    if (key.asymmetricKeyType !== 'ed25519') {
       return false;
     }
+    return cryptoVerify(null, toBuffer(message), key, Buffer.from(signature, 'hex'));
+  } catch {
+    return false;
   }
 }
 
 /**
- * Verify RSA signature (used by Paddle)
+ * Verify an RSA PKCS#1 v1.5 signature
  */
 export function verifyRsa(
   publicKey: string,
   signature: string,
   message: string | Buffer,
-  algorithm: 'RSA-SHA256' | 'RSA-SHA1' = 'RSA-SHA256'
+  algorithm: 'RSA-SHA256' | 'RSA-SHA1' = 'RSA-SHA256',
+  encoding: 'base64' | 'hex' = 'base64'
 ): boolean {
+  if (encoding === 'hex' ? !isHex(signature) : !isBase64(signature)) {
+    return false;
+  }
   try {
+    const key = createPublicKey(publicKey);
+    if (key.asymmetricKeyType !== 'rsa') {
+      return false;
+    }
     const verify = createVerify(algorithm);
-    verify.update(message);
-    return verify.verify(publicKey, signature, 'base64');
+    verify.update(toBuffer(message));
+    return verify.verify(key, Buffer.from(signature, encoding));
   } catch {
     return false;
   }
