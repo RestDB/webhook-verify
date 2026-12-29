@@ -237,3 +237,60 @@ describe('Crystallize (HS256 JWT + SHA-256 hmac claim)', () => {
     assert.throws(() => verify('crystallize', body, token(), signatureSecret, { url, webhookUrl: 1 } as any), /webhookUrl/);
   });
 });
+
+describe('SendGrid Event Webhook (ECDSA P-256)', () => {
+  // https://www.twilio.com/docs/sendgrid/for-developers/tracking-events/getting-started-event-webhook-security-features
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const pem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  // The dashboard shows the SPKI DER key as bare base64 (no PEM header)
+  const dashboardKey = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const body = '[{"email":"a@example.com","event":"open","timestamp":1700000000}]\r\n';
+  const sign = (ts: string, b: string | Buffer, key = privateKey) =>
+    createSign('SHA256').update(Buffer.concat([Buffer.from(ts), Buffer.from(b)])).sign(key, 'base64');
+
+  it('verifies with the bare base64 dashboard key, from the headers object', () => {
+    const ts = String(now());
+    const headers = {
+      'X-Twilio-Email-Event-Webhook-Signature': sign(ts, body),
+      'X-Twilio-Email-Event-Webhook-Timestamp': ts,
+    };
+    assert.strictEqual(verify('sendgrid', body, headers, dashboardKey), true);
+  });
+
+  it('verifies with a PEM key, and a dashboard key with surrounding whitespace', () => {
+    const ts = String(now());
+    assert.strictEqual(verify('sendgrid', body, `${sign(ts, body)},t=${ts}`, pem), true);
+    assert.strictEqual(verify('sendgrid', Buffer.from(body), `${sign(ts, body)},t=${ts}`, `  ${dashboardKey}\n`), true);
+  });
+
+  it('rejects a tampered body, a different timestamp and another key', () => {
+    const ts = String(now());
+    const sig = sign(ts, body);
+    const other = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    assert.strictEqual(verify('sendgrid', body.replace('open', 'click'), `${sig},t=${ts}`, dashboardKey), false);
+    assert.strictEqual(verify('sendgrid', body, `${sig},t=${Number(ts) - 1}`, dashboardKey), false);
+    assert.strictEqual(verify('sendgrid', body, `${sig},t=${ts}`, other), false);
+  });
+
+  it('refuses keys that are not EC P-256', () => {
+    const ts = String(now());
+    const p384 = generateKeyPairSync('ec', { namedCurve: 'P-384' });
+    const sig384 = sign(ts, body, p384.privateKey);
+    const der384 = p384.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    assert.strictEqual(verify('sendgrid', body, `${sig384},t=${ts}`, der384), false);
+    const rsaKey = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const rsaSig = createSign('SHA256').update(Buffer.concat([Buffer.from(ts), Buffer.from(body)])).sign(rsaKey.privateKey, 'base64');
+    const rsaPem = rsaKey.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    assert.strictEqual(verify('sendgrid', body, `${rsaSig},t=${ts}`, rsaPem), false);
+  });
+
+  it('returns false for a malformed key or signature, and a stale timestamp', () => {
+    const ts = String(now());
+    const sig = sign(ts, body);
+    assert.strictEqual(verify('sendgrid', body, `${sig},t=${ts}`, 'not-a-key!'), false);
+    assert.strictEqual(verify('sendgrid', body, `${sig},t=${ts}`, 'QUJD'), false);
+    assert.strictEqual(verify('sendgrid', body, `${sig.slice(1)},t=${ts}`, dashboardKey), false);
+    const old = String(now() - 600);
+    assert.strictEqual(verify('sendgrid', body, `${sign(old, body)},t=${old}`, dashboardKey), false);
+  });
+});
