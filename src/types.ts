@@ -59,17 +59,35 @@ export interface TwilioOptions extends BaseOptions {
 }
 
 /**
+ * Mailchimp Transactional (Mandrill) options requiring the webhook URL
+ */
+export interface MailchimpOptions extends BaseOptions {
+  /**
+   * The webhook URL exactly as entered in Mailchimp Transactional
+   * (required: it is part of the signed data)
+   */
+  url: string;
+}
+
+/**
  * Crystallize-specific options requiring URL and method
  */
 export interface CrystallizeOptions extends BaseOptions {
   /**
-   * The full URL of the webhook endpoint (required for Crystallize validation)
+   * The full URL of the request, including https:// and any query string
+   * (required for Crystallize validation)
    */
   url: string;
   /**
    * The HTTP method (default: 'POST')
    */
   method?: string;
+  /**
+   * For GET webhooks: the webhook URL as configured in Crystallize. Query
+   * parameters in `url` that are not in `webhookUrl` are then checked as the
+   * payload, as Crystallize's JS API client does.
+   */
+  webhookUrl?: string;
 }
 
 /**
@@ -122,7 +140,7 @@ export interface VippsOptions extends BaseOptions {
 /**
  * Provider-specific verification options
  */
-export type VerifyOptions = BaseOptions | TimestampOptions | TwilioOptions | CrystallizeOptions | SquareOptions | HubSpotOptions | VippsOptions;
+export type VerifyOptions = BaseOptions | TimestampOptions | TwilioOptions | MailchimpOptions | CrystallizeOptions | SquareOptions | HubSpotOptions | VippsOptions;
 
 /**
  * Internal interface for provider verification functions
@@ -134,7 +152,10 @@ export interface ProviderVerifier {
    * @param signature - The signature from the webhook header
    * @param secret - The webhook secret or public key
    * @param options - Provider-specific options
-   * @returns true if the signature is valid, false otherwise
+   * @returns true if the signature is valid, false otherwise (including for any
+   *   malformed request input)
+   * @throws WebhookConfigError for programmer errors only, such as a missing
+   *   required option
    */
   verify(
     payload: string | Buffer,
@@ -142,6 +163,14 @@ export interface ProviderVerifier {
     secret: string,
     options?: VerifyOptions
   ): boolean;
+
+  /**
+   * Check the options for programmer errors (a missing required option, an
+   * invalid value) and throw a WebhookConfigError. Called before the request
+   * is looked at, so a configuration mistake surfaces even when a request
+   * arrives without signature headers.
+   */
+  validateOptions?(options?: VerifyOptions): void;
 }
 
 /**

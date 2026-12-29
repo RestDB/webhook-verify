@@ -1,20 +1,48 @@
 import { createVerify, createPublicKey } from 'crypto';
-import { isTimestampValid } from '../utils/crypto.js';
-import type { ProviderVerifier, TimestampOptions } from '../types.js';
+import type { KeyObject } from 'crypto';
+import { isTimestampValid, isBase64, concatBytes, resolveTolerance } from '../utils/crypto.js';
+import type { ProviderVerifier } from '../types.js';
+
+/**
+ * Load the SendGrid verification key: PEM, or the bare base64 DER (SPKI) key the
+ * SendGrid dashboard and API show, which is wrapped in a PEM header here. Only an
+ * EC P-256 key is accepted.
+ */
+function loadVerificationKey(publicKey: string): KeyObject | null {
+  const trimmed = publicKey.trim();
+  let pem = trimmed;
+  if (!trimmed.startsWith('-----BEGIN')) {
+    const base64 = trimmed.replace(/\s+/g, '');
+    if (!isBase64(base64)) {
+      return null;
+    }
+    const lines = base64.match(/.{1,64}/g) ?? [];
+    pem = `-----BEGIN PUBLIC KEY-----\n${lines.join('\n')}\n-----END PUBLIC KEY-----\n`;
+  }
+  const key = createPublicKey(pem);
+  if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') {
+    return null;
+  }
+  return key;
+}
 
 /**
  * SendGrid webhook verification (Event Webhook)
  *
  * SendGrid sends:
- * - X-Twilio-Email-Event-Webhook-Signature: Base64-encoded ECDSA signature
- * - X-Twilio-Email-Event-Webhook-Timestamp: Unix timestamp
+ * - X-Twilio-Email-Event-Webhook-Signature: base64-encoded ECDSA signature (ASN.1 DER)
+ * - X-Twilio-Email-Event-Webhook-Timestamp: timestamp
  *
- * The signature is computed over timestamp + payload using ECDSA with P-256.
+ * The signature is ECDSA P-256 with SHA-256 over the timestamp followed by the
+ * raw payload bytes.
+ *
+ * The secret is the verification key from SendGrid: either the bare base64 key
+ * the dashboard shows, or the same key as PEM.
  *
  * For this library, pass signature in format: "<signature>,t=<timestamp>"
- * The secret should be the verification key from SendGrid.
+ * (passing the headers object to verify() does this for you).
  *
- * @see https://docs.sendgrid.com/for-developers/tracking-events/getting-started-event-webhook-security-features
+ * @see https://www.twilio.com/docs/sendgrid/for-developers/tracking-events/getting-started-event-webhook-security-features
  */
 export const sendgrid: ProviderVerifier = {
   verify(payload, signature, publicKey, options?) {
@@ -22,26 +50,21 @@ export const sendgrid: ProviderVerifier = {
       return false;
     }
 
-    const tolerance = (options as TimestampOptions)?.tolerance ?? 300;
+    const tolerance = resolveTolerance(options, 300);
 
-    // Parse signature and timestamp
+    // Parse "<signature>,t=<timestamp>"
     let sig: string | undefined;
     let timestamp: string | undefined;
 
-    if (signature.includes(',')) {
-      const parts = signature.split(',');
-      for (const part of parts) {
-        if (part.startsWith('t=')) {
-          timestamp = part.slice(2);
-        } else {
-          sig = part;
-        }
+    for (const part of signature.split(',')) {
+      if (part.startsWith('t=')) {
+        timestamp = part.slice(2);
+      } else {
+        sig = part;
       }
-    } else {
-      sig = signature;
     }
 
-    if (!sig) {
+    if (!sig || !isBase64(sig)) {
       return false;
     }
 
@@ -52,15 +75,13 @@ export const sendgrid: ProviderVerifier = {
     }
 
     try {
-      const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-      const signedPayload = `${timestamp}${payloadString}`;
-
-      // SendGrid uses ECDSA with P-256 curve
-      const key = createPublicKey(publicKey);
+      const key = loadVerificationKey(publicKey);
+      if (!key) {
+        return false;
+      }
       const verify = createVerify('SHA256');
-      verify.update(signedPayload);
-
-      return verify.verify(key, sig, 'base64');
+      verify.update(concatBytes(timestamp, payload));
+      return verify.verify(key, Buffer.from(sig, 'base64'));
     } catch {
       return false;
     }

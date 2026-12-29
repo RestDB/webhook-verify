@@ -1,4 +1,4 @@
-import { computeHmacBase64, secureCompare, isTimestampValid } from '../utils/crypto.js';
+import { computeHmacBase64, secureCompare, isTimestampValid, concatBytes } from '../utils/crypto.js';
 import type { ProviderVerifier, TimestampOptions } from '../types.js';
 
 /**
@@ -76,8 +76,7 @@ export const svix: ProviderVerifier = {
     }
 
     // Compute expected signature
-    const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-    const signedPayload = `${msgId}.${timestamp}.${payloadString}`;
+    const signedPayload = concatBytes(`${msgId}.${timestamp}.`, payload);
     const expectedSig = computeHmacBase64('sha256', secretKey, signedPayload);
 
     // Check if any of the signatures match

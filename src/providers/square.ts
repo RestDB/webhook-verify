@@ -1,6 +1,7 @@
 import { createHmac } from 'crypto';
-import { secureCompare } from '../utils/crypto.js';
+import { secureCompare, concatBytes } from '../utils/crypto.js';
 import type { ProviderVerifier } from '../types.js';
+import { requireUrlOption } from '../utils/options.js';
 
 /**
  * Square webhook verification
@@ -13,6 +14,10 @@ import type { ProviderVerifier } from '../types.js';
  * @see https://developer.squareup.com/docs/webhooks/step3validate
  */
 export const square: ProviderVerifier = {
+  validateOptions(options) {
+    requireUrlOption(options, 'square');
+  },
+
   verify(payload, signature, secret, options) {
     if (!payload || !signature || !secret) {
       return false;
@@ -24,8 +29,7 @@ export const square: ProviderVerifier = {
     }
 
     // Compute expected signature: HMAC-SHA256(url + body)
-    const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-    const signedPayload = url + payloadString;
+    const signedPayload = concatBytes(url, payload);
     const computed = createHmac('sha256', secret).update(signedPayload).digest('base64');
 
     return secureCompare(computed, signature);

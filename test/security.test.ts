@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { createHmac, createSign, generateKeyPairSync } from 'node:crypto';
+import { createHash, createHmac, createSign, generateKeyPairSync } from 'node:crypto';
 import { verify, validateTimestamp, hmac } from '../src/index.js';
 
 // Signatures made with an empty key, or with no timestamp check, must never verify.
@@ -75,8 +75,9 @@ describe('security: crystallize', () => {
   };
   const url = 'https://example.com/hook';
   const body = '{"a":1}';
-  const hmacFor = (key: string) =>
-    createHmac('sha256', key).update(JSON.stringify({ url, method: 'POST', body })).digest('hex');
+  // The documented hmac claim: an unkeyed SHA-256 of the request (the key argument is unused)
+  const hmacFor = (_key: string) =>
+    createHash('sha256').update(JSON.stringify({ url, method: 'POST', body: JSON.parse(body) })).digest('hex');
 
   it('a token signed with an empty key is refused with an empty secret', () => {
     const token = jwt({ hmac: hmacFor(''), exp: now() + 60 }, '');
@@ -185,8 +186,9 @@ describe('security: review follow-ups', () => {
     const b64url = (s: string) => Buffer.from(s).toString('base64url');
     const url = 'https://example.com/hook';
     const key = 'k';
-    const hmacHex = createHmac('sha256', key)
-      .update(JSON.stringify({ url, method: 'GET', body: '' }))
+    // An empty body is hashed as body: null (Crystallize's own verifier does this)
+    const hmacHex = createHash('sha256')
+      .update(JSON.stringify({ url, method: 'GET', body: null }))
       .digest('hex');
     const head = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
     const pay = b64url(JSON.stringify({ hmac: hmacHex, exp: now() + 60 }));

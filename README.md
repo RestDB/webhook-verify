@@ -52,25 +52,34 @@ if (!isValid) {
 | GitHub    | `X-Hub-Signature-256`                    | HMAC-SHA256             |
 | Shopify   | `X-Shopify-Hmac-Sha256`                  | HMAC-SHA256 (base64)    |
 | Slack     | `X-Slack-Signature`                      | HMAC-SHA256 + timestamp |
-| Twilio    | `X-Twilio-Signature`                     | HMAC-SHA1               |
+| Twilio    | `X-Twilio-Signature`                     | HMAC-SHA1 (URL + params, or `bodySHA256` for JSON) |
 | Discord   | `X-Signature-Ed25519`                    | Ed25519                 |
-| Linear    | `Linear-Signature`                       | HMAC-SHA256             |
+| Linear    | `Linear-Signature`                       | HMAC-SHA256 + `webhookTimestamp` |
 | Vercel    | `x-vercel-signature`                     | HMAC-SHA1               |
 | Svix      | `svix-signature`                         | HMAC-SHA256 + timestamp |
 | Clerk     | `svix-signature`                         | HMAC-SHA256 (Svix)      |
-| SendGrid  | `X-Twilio-Email-Event-Webhook-Signature` | ECDSA                   |
-| Paddle    | `Paddle-Signature`                       | RSA-SHA256              |
+| SendGrid  | `X-Twilio-Email-Event-Webhook-Signature` | ECDSA P-256 + timestamp |
+| Paddle    | `Paddle-Signature`                       | HMAC-SHA256 + timestamp |
 | Intercom  | `X-Hub-Signature`                        | HMAC-SHA1               |
-| Mailchimp | `X-Mailchimp-Signature`                  | HMAC-SHA256 (base64)    |
+| Mailchimp (Transactional) | `X-Mandrill-Signature`   | HMAC-SHA1 (base64, URL + POST params) |
 | GitLab    | `X-Gitlab-Token`                         | Token comparison        |
 | Home Assistant | `X-HA-Secret`                       | Token comparison        |
 | Typeform  | `Typeform-Signature`                     | HMAC-SHA256 (base64)    |
-| Crystallize | `X-Crystallize-Signature`              | JWT + HMAC-SHA256       |
+| Crystallize | `X-Crystallize-Signature`              | JWT (HS256) + SHA-256 of the request |
 | Zendesk   | `X-Zendesk-Webhook-Signature`            | HMAC-SHA256 + timestamp |
 | Square    | `x-square-hmacsha256-signature`          | HMAC-SHA256             |
 | HubSpot   | `X-HubSpot-Signature-V3`                 | HMAC-SHA256 + timestamp |
 | Segment   | `X-Signature`                            | HMAC-SHA1               |
 | Vipps     | `Authorization` (Azure APIM)             | HMAC-SHA256 + timestamp |
+
+What to pass as `secret` where it isn't simply "the webhook secret":
+
+- **Discord** - the application's public key from the Developer Portal (hex)
+- **SendGrid** - the verification key, as the dashboard shows it (bare base64) or as PEM
+- **Paddle** - the notification destination's secret key (`pdl_ntfset_...`), not a public key
+- **Mailchimp** - the Mailchimp Transactional (Mandrill) webhook key; also pass `{ url }`
+- **Crystallize** - the tenant's signature secret; also pass `{ url }`
+- **Twilio** - the account auth token; also pass `{ url }`
 
 ## API
 
@@ -96,9 +105,9 @@ function verify(
 - `secret` - The webhook secret, API key, or public key
 - `options` - Provider-specific options
 
-**Returns:** `true` if the signature is valid, `false` otherwise
+**Returns:** `true` if the signature is valid, `false` otherwise. See [Errors: false vs. throw](#errors-false-vs-throw).
 
-**Throws:** `Error` if headers object is passed but required signature headers are missing
+**Throws:** `WebhookConfigError` for programmer errors only (unknown provider, missing required option such as `url`, invalid option value). Never for anything in the request.
 
 ```typescript
 import { verify } from 'webhook-verify';
@@ -108,6 +117,38 @@ const isValid = verify('stripe', req.rawBody, req.headers, secret);
 
 // Also works: Pass signature string manually
 const isValid = verify('stripe', req.rawBody, signatureString, secret);
+```
+
+### Errors: false vs. throw
+
+`verify()` (and the provider and algorithm helpers) **return `false`** for anything
+that depends on the incoming request, so a request can never make them throw:
+
+- a missing or empty signature header, or `headers` that is undefined or not an object
+- a signature that is malformed, not a string (e.g. an array from a repeated header), bad base64/hex, an invalid JWT
+- a body that is invalid JSON or form data where the provider parses it
+- a stale timestamp
+- a payload that is not a string or Buffer (e.g. a parsed `req.body` object)
+- a missing or empty secret (fails closed)
+
+They **throw a `WebhookConfigError`** only for programmer errors, which you fix in
+your code:
+
+- an unknown provider name
+- a missing required option (`url` for Twilio, Square, HubSpot, Vipps, Crystallize and Mailchimp)
+- an invalid option value: `tolerance` that isn't a finite, non-negative number;
+  an unknown `algorithm` or `encoding` in `hmac` options; a `format` without
+  `{timestamp}` and `{payload}`
+
+So there is no need to wrap `verify()` in try/catch to handle bad requests: check
+the boolean and respond 401. Don't catch `WebhookConfigError` and carry on.
+
+```typescript
+import { verify } from 'webhook-verify';
+
+if (!verify('stripe', req.rawBody, req.headers, secret)) {
+  return res.status(401).send('Invalid signature');
+}
 ```
 
 ### `getSupportedProviders()`
@@ -294,13 +335,17 @@ import { verify } from 'webhook-verify';
 
 app.post(
   '/webhook/twilio',
-  express.urlencoded({ extended: false }),
+  // The raw body: a parsed req.body object returns false
+  express.raw({ type: ['application/x-www-form-urlencoded', 'application/json'] }),
   (req, res) => {
-    // Twilio requires the full URL for verification
+    // Twilio requires the full URL (with query string, including bodySHA256 for
+    // JSON webhooks) exactly as configured in Twilio
     const url = `https://${req.headers.host}${req.originalUrl}`;
+    // With express.raw(), an empty body is not a Buffer ({} or undefined)
+    const body = Buffer.isBuffer(req.body) ? req.body : '';
     const isValid = verify(
       'twilio',
-      req.body,
+      body,
       req.headers,
       process.env.TWILIO_AUTH_TOKEN,
       { url }
@@ -340,6 +385,106 @@ app.post(
   }
 );
 ```
+
+### Paddle
+
+```typescript
+import { verify } from 'webhook-verify';
+
+app.post(
+  '/webhook/paddle',
+  express.raw({ type: 'application/json' }),
+  (req, res) => {
+    // Paddle Billing: HMAC-SHA256 keyed with the notification destination's
+    // secret key. Any h1 in Paddle-Signature may match (secret rotation).
+    const isValid = verify(
+      'paddle',
+      req.body,
+      req.headers,
+      process.env.PADDLE_WEBHOOK_SECRET, // pdl_ntfset_...
+      { tolerance: 300 } // optional, seconds (Paddle's SDKs use 5)
+    );
+
+    if (!isValid) {
+      return res.status(401).send('Invalid signature');
+    }
+
+    // Process webhook...
+  }
+);
+```
+
+### SendGrid
+
+```typescript
+import { verify } from 'webhook-verify';
+
+app.post(
+  '/webhook/sendgrid',
+  express.raw({ type: 'application/json' }),
+  (req, res) => {
+    // The verification key exactly as the SendGrid dashboard shows it
+    // (bare base64), or the same key as PEM
+    const isValid = verify(
+      'sendgrid',
+      req.body,
+      req.headers,
+      process.env.SENDGRID_VERIFICATION_KEY
+    );
+
+    if (!isValid) {
+      return res.status(401).send('Invalid signature');
+    }
+
+    // Process events...
+  }
+);
+```
+
+### Mailchimp Transactional (Mandrill)
+
+```typescript
+import { verify } from 'webhook-verify';
+
+app.post(
+  '/webhook/mandrill',
+  express.raw({ type: 'application/x-www-form-urlencoded' }),
+  (req, res) => {
+    const body = Buffer.isBuffer(req.body) ? req.body : '';
+    const isValid = verify(
+      'mailchimp',
+      body, // raw form body: mandrill_events=...
+      req.headers, // X-Mandrill-Signature
+      process.env.MANDRILL_WEBHOOK_KEY,
+      // The webhook URL exactly as entered in Mailchimp Transactional
+      { url: 'https://example.com/webhook/mandrill' }
+    );
+
+    const rawEvents = new URLSearchParams(body.toString()).get('mandrill_events');
+
+    if (!isValid) {
+      // The check request Mailchimp sends when the webhook is added is signed
+      // with a generic key, not yours: acknowledge it, but process nothing
+      if (rawEvents === '[]') {
+        return res.status(200).send('OK');
+      }
+      return res.status(401).send('Invalid signature');
+    }
+
+    const events = JSON.parse(rawEvents ?? '[]');
+    // Process events...
+  }
+);
+```
+
+When you add a webhook URL, Mailchimp Transactional sends a check request with
+`mandrill_events=[]`, signed with the generic key `test-webhook` rather than your
+webhook's key, so it fails verification. If verification fails and the body's
+`mandrill_events` is exactly `[]`, answer 200 without processing anything, as in
+the example above. **Never add `test-webhook` as a secret** (for example in
+`additionalSecrets`): the key is public, so anyone could sign forged events with it.
+
+Mailchimp Marketing (audience) webhooks are not signed; this provider is for Mailchimp Transactional.
 
 ### Svix / Clerk
 
@@ -465,7 +610,7 @@ app.post(
   '/webhook/crystallize',
   express.raw({ type: 'application/json' }),
   (req, res) => {
-    // Crystallize requires the full URL for verification
+    // Crystallize requires the full URL of the request (https://...)
     const url = `https://${req.headers.host}${req.originalUrl}`;
     const isValid = verify(
       'crystallize',
@@ -534,16 +679,24 @@ The primary secret is tried first. If verification fails, each additional secret
 
 ### Timestamp Tolerance
 
-For providers that include timestamps (Stripe, Slack, Svix), you can customize the tolerance window:
+For providers that include timestamps (Stripe, Slack, Svix/Clerk, Paddle, SendGrid,
+Zendesk, HubSpot, Vipps, Linear), you can customize the tolerance window, in seconds:
 
 ```typescript
 // Allow signatures up to 10 minutes old (default is 5 minutes)
 verify('stripe', payload, signature, secret, { tolerance: 600 });
 ```
 
+The default is 300 seconds, except Linear, where it is 60 seconds as Linear
+recommends (checked against `webhookTimestamp` in the body). A `tolerance` that
+isn't a finite, non-negative number (`Infinity`, `NaN`, a string) throws a
+`WebhookConfigError` rather than switching the check off.
+
 ### Twilio URL
 
-Twilio requires the full webhook URL for verification:
+Twilio requires the full webhook URL for verification, with its query string.
+For JSON webhooks, Twilio adds a `bodySHA256` parameter to the URL: keep it, and
+the body is checked against it.
 
 ```typescript
 verify('twilio', payload, signature, secret, {
@@ -551,13 +704,39 @@ verify('twilio', payload, signature, secret, {
 });
 ```
 
+### Mailchimp URL
+
+Mailchimp Transactional signs the webhook URL exactly as you entered it:
+
+```typescript
+verify('mailchimp', payload, signature, webhookKey, {
+  url: 'https://example.com/webhook/mandrill',
+});
+```
+
 ### Crystallize URL
 
-Crystallize requires the full webhook URL for verification:
+Crystallize requires the full URL of the request for verification:
 
 ```typescript
 verify('crystallize', payload, signature, secret, {
   url: 'https://example.com/webhook',
+  method: 'POST', // optional, defaults to 'POST'
+});
+```
+
+Crystallize's signature tokens expire about one second after they are issued, and
+expiry is checked with no leeway (as Crystallize's own client does). Keep the
+receiving server's clock in sync (NTP), or genuine webhooks can be rejected.
+
+For GET webhooks, Crystallize adds the payload to the configured URL as query
+parameters. Pass the received URL as `url` and the configured one as `webhookUrl`:
+
+```typescript
+verify('crystallize', '', signature, secret, {
+  url: 'https://example.com/webhook?key=1&id=abc', // as received
+  webhookUrl: 'https://example.com/webhook?key=1', // as configured
+  method: 'GET',
 });
 ```
 
@@ -573,14 +752,27 @@ verify('square', payload, signature, secret, {
 
 ### HubSpot URL
 
-HubSpot (v3) requires the full webhook URL and optionally the HTTP method:
+HubSpot (v3) requires the full webhook URL and optionally the HTTP method. The
+characters HubSpot lists (`%3A`, `%2F`, `%3F`, `%40`, `%21`, `%24`, `%27`, `%28`,
+`%29`, `%2A`, `%2C`, `%3B`) are decoded before signing, as HubSpot does:
 
 ```typescript
-verify('hubspot', payload, signature, secret, {
-  url: 'https://example.com/webhook',
-  method: 'POST', // optional, defaults to 'POST'
+// With express.raw(), an empty body (e.g. a GET) is not a Buffer ({} or undefined)
+const body = Buffer.isBuffer(req.body) ? req.body : '';
+verify('hubspot', body, req.headers, process.env.HUBSPOT_CLIENT_SECRET, {
+  url: 'https://example.com/webhook', // fixed, as configured in HubSpot
+  method: req.method, // optional, defaults to 'POST'
 });
 ```
+
+Pass the webhook URL as configured in HubSpot as `url`, not one built from the
+incoming request. HubSpot's signed string has no separators between the URI, the
+body and the timestamp, so the boundary between the end of the URL and the body
+is not covered by the signature: someone who captured a genuine request could
+move characters from its body into the query string (or back) within the
+timestamp window, and it would still verify. With a fixed URL that can't happen.
+If your endpoint must take the query string from the request, don't rely on how
+the query and the body are split, and reject query parameters you don't expect.
 
 ### Vipps URL
 
@@ -611,8 +803,10 @@ hmac.verify(payload, signature, secret);
 hmac.verify(payload, signature, secret, {
   algorithm: 'sha256', // 'sha1' | 'sha256' | 'sha512'
   encoding: 'hex', // 'hex' | 'base64'
-  prefix: 'sha256=', // Strip prefix from signature
+  prefix: 'sha256=', // Required on the signature when given; stripped before comparing
 });
+
+// Any other algorithm (e.g. 'md5') or encoding (e.g. 'base64url') throws a WebhookConfigError
 
 // Generate a signature
 const sig = hmac.sign(payload, secret, { encoding: 'base64' });
@@ -635,12 +829,17 @@ hmac.verifyWithTimestamp(payload, signature, secret, timestamp, {
 });
 ```
 
+The format must contain `{timestamp}` and `{payload}`; each is replaced once,
+literally (a `$` in the body has no special meaning), and a Buffer payload keeps
+its exact bytes.
+
 ### Ed25519 Verification
 
 ```typescript
 import { ed25519 } from 'webhook-verify';
 
 // Verify Ed25519 signature (e.g., Discord)
+// publicKey: hex, either the 32 raw bytes or an SPKI DER key; signature: hex
 const message = timestamp + payload;
 ed25519.verify(message, signature, publicKey);
 ```
@@ -655,6 +854,9 @@ rsa.verify(payload, signature, publicKey);
 
 // With SHA1
 rsa.verify(payload, signature, publicKey, { algorithm: 'RSA-SHA1' });
+
+// Hex-encoded signature (default is base64)
+rsa.verify(payload, signature, publicKey, { encoding: 'hex' });
 ```
 
 ### Utility Functions
@@ -820,7 +1022,7 @@ export const myprovider: ProviderVerifier = {
 
 - [ ] Uses timing-safe comparison for signatures
 - [ ] Handles both string and Buffer payloads
-- [ ] Returns `false` for invalid inputs (don't throw)
+- [ ] Returns `false` for anything in the request (don't throw); throws `WebhookConfigError` only for programmer errors (e.g. a missing required option, checked in `validateOptions`)
 - [ ] Includes timestamp validation if the provider uses it
 - [ ] Has test coverage with valid and invalid signatures
 

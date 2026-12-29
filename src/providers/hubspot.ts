@@ -1,6 +1,7 @@
 import { createHmac } from 'crypto';
-import { secureCompare } from '../utils/crypto.js';
+import { secureCompare, concatBytes, resolveTolerance } from '../utils/crypto.js';
 import type { ProviderVerifier } from '../types.js';
+import { requireUrlOption, checkMethodOption } from '../utils/options.js';
 
 /**
  * HubSpot webhook verification (v3)
@@ -12,13 +13,33 @@ import type { ProviderVerifier } from '../types.js';
  * - X-HubSpot-Signature-V3: base64-encoded HMAC-SHA256 signature
  * - X-HubSpot-Request-Timestamp: Unix timestamp in milliseconds
  *
- * Requires options: { url, method }
+ * Requires options: { url, method }. The URL is the full request URI
+ * (https://host/path?query); the percent-encoded characters HubSpot lists are
+ * decoded before signing (%3A : %2F / %3F ? %40 @ %21 ! %24 $ %27 ' %28 ( %29 )
+ * %2A * %2C , %3B ;), and nothing else.
  *
  * @see https://developers.hubspot.com/docs/api/webhooks/validating-requests
  */
+// The URL-encoded characters HubSpot's v3 docs say to decode in the request URI
+const HUBSPOT_DECODE: Record<string, string> = {
+  '3A': ':', '2F': '/', '3F': '?', '40': '@', '21': '!', '24': '$',
+  '27': "'", '28': '(', '29': ')', '2A': '*', '2C': ',', '3B': ';',
+};
+
+/** Decode only the characters HubSpot lists (case-insensitive hex); keep all other escapes */
+function decodeHubSpotUri(uri: string): string {
+  return uri.replace(/%(3A|2F|3F|40|21|24|27|28|29|2A|2C|3B)/gi, (_m, hex: string) => HUBSPOT_DECODE[hex.toUpperCase()]);
+}
+
 export const hubspot: ProviderVerifier = {
+  validateOptions(options) {
+    requireUrlOption(options, 'hubspot');
+    checkMethodOption(options, 'hubspot');
+  },
+
   verify(payload, signature, secret, options) {
-    if (!payload || !signature || !secret) {
+    // An empty body is valid (e.g. GET): HubSpot signs method + uri + '' + timestamp
+    if (!signature || !secret) {
       return false;
     }
 
@@ -48,7 +69,7 @@ export const hubspot: ProviderVerifier = {
     }
 
     // Validate timestamp (HubSpot uses milliseconds)
-    const tolerance = opts?.tolerance ?? 300;
+    const tolerance = resolveTolerance(options, 300);
     // All digits only: parseInt('B123') is NaN, and NaN passes the check below. The
     // signed string has no delimiter, so part of the body could be moved into the header.
     if (!/^\d+$/.test(timestamp)) {
@@ -63,8 +84,7 @@ export const hubspot: ProviderVerifier = {
     }
 
     // Compute expected signature: base64(HMACSHA256(method + uri + body + timestamp))
-    const payloadString = typeof payload === 'string' ? payload : payload.toString('utf8');
-    const signedPayload = method + url + payloadString + timestamp;
+    const signedPayload = concatBytes(method + decodeHubSpotUri(url), payload, timestamp);
     const computed = createHmac('sha256', secret).update(signedPayload).digest('base64');
 
     return secureCompare(computed, sig);

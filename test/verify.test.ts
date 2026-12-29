@@ -124,20 +124,13 @@ describe('webhook-verify', () => {
       assert.strictEqual(verify('slack', payload, headers, secret), true);
     });
 
-    it('should throw when required headers are missing', () => {
+    it('should return false when required headers are missing', () => {
       const headers = { 'content-type': 'application/json' };
-      assert.throws(
-        () => verify('stripe', payload, headers, secret),
-        /Missing required webhook signature header/
-      );
+      assert.strictEqual(verify('stripe', payload, headers, secret), false);
     });
 
-    it('should throw with provider name in error message', () => {
-      const headers = {};
-      assert.throws(
-        () => verify('github', payload, headers, secret),
-        /Missing required webhook signature header\(s\) for github/
-      );
+    it('should return false for an empty headers object', () => {
+      assert.strictEqual(verify('github', payload, {}, secret), false);
     });
 
     it('should still work with signature string (backwards compatible)', () => {
@@ -287,7 +280,7 @@ describe('webhook-verify', () => {
 
   describe('Linear', () => {
     const secret = 'test-secret';
-    const payload = '{"action":"create"}';
+    const payload = JSON.stringify({ action: 'create', webhookTimestamp: Date.now() });
 
     function generateLinearSignature(body: string, key: string): string {
       return createHmac('sha256', key).update(body).digest('hex');
@@ -353,20 +346,6 @@ describe('webhook-verify', () => {
     });
   });
 
-  describe('Mailchimp', () => {
-    const secret = 'test-secret';
-    const payload = '{"type":"subscribe"}';
-
-    function generateMailchimpSignature(body: string, key: string): string {
-      return createHmac('sha256', key).update(body).digest('base64');
-    }
-
-    it('should verify valid signature', () => {
-      const signature = generateMailchimpSignature(payload, secret);
-      assert.strictEqual(verify('mailchimp', payload, signature, secret), true);
-    });
-  });
-
   describe('Typeform', () => {
     const secret = 'test-secret';
     const payload = '{"form_response":{}}';
@@ -398,7 +377,8 @@ describe('webhook-verify', () => {
       for (const [k, v] of params) {
         sortedParams.push([k, v]);
       }
-      sortedParams.sort((a, b) => a[0].localeCompare(b[0]));
+      // Twilio sorts by code unit (Array#sort), not by locale
+      sortedParams.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
       let signatureBase = reqUrl;
       for (const [k, v] of sortedParams) {
@@ -413,9 +393,9 @@ describe('webhook-verify', () => {
       assert.strictEqual(verify('twilio', payload, signature, secret, { url }), true);
     });
 
-    it('should reject without url option', () => {
+    it('should throw without url option (a programmer error)', () => {
       const signature = generateTwilioSignature(url, payload, secret);
-      assert.strictEqual(verify('twilio', payload, signature, secret), false);
+      assert.throws(() => verify('twilio', payload, signature, secret), /requires the url option/);
     });
   });
 
@@ -608,9 +588,9 @@ describe('webhook-verify', () => {
       assert.strictEqual(verify('square', payload, signature, secret, { url }), true);
     });
 
-    it('should reject without url option', () => {
+    it('should throw without url option (a programmer error)', () => {
       const signature = generateSquareSignature(url, payload, secret);
-      assert.strictEqual(verify('square', payload, signature, secret), false);
+      assert.throws(() => verify('square', payload, signature, secret), /requires the url option/);
     });
 
     it('should reject invalid signature', () => {
@@ -646,9 +626,9 @@ describe('webhook-verify', () => {
       assert.strictEqual(verify('hubspot', payload, signature, secret, { url, method: 'PUT' }), true);
     });
 
-    it('should reject without url option', () => {
+    it('should throw without url option (a programmer error)', () => {
       const signature = generateHubSpotSignature('POST', url, payload, secret);
-      assert.strictEqual(verify('hubspot', payload, signature, secret), false);
+      assert.throws(() => verify('hubspot', payload, signature, secret), /requires the url option/);
     });
 
     it('should reject expired timestamp', () => {
@@ -713,9 +693,9 @@ describe('webhook-verify', () => {
       assert.strictEqual(verify('vipps', payload, signature, secret, { url }), false);
     });
 
-    it('should reject without url option', () => {
+    it('should throw without url option (a programmer error)', () => {
       const { signature } = sign(payload, secret);
-      assert.strictEqual(verify('vipps', payload, signature, secret), false);
+      assert.throws(() => verify('vipps', payload, signature, secret), /requires the url option/);
     });
 
     it('should reject an invalid signature', () => {
@@ -779,8 +759,8 @@ describe('webhook-verify', () => {
       );
     });
 
-    it('should throw when signature headers are missing', () => {
-      assert.throws(() => verify('vipps', payload, { 'x-ms-date': 'x' }, secret, { url }));
+    it('should return false when signature headers are missing', () => {
+      assert.strictEqual(verify('vipps', payload, { 'x-ms-date': 'x' }, secret, { url }), false);
     });
 
     it('should return Vipps header names', () => {

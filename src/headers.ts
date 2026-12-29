@@ -1,4 +1,5 @@
 import type { Provider } from './types.js';
+import { WebhookConfigError } from './errors.js';
 
 /**
  * Extracted signature data from request headers
@@ -30,15 +31,18 @@ function getHeader(headers: Headers, name: string): string | undefined {
   // Search through all headers case-insensitively
   for (const [key, value] of Object.entries(headers)) {
     if (key.toLowerCase() === nameLower) {
-      // Handle array values
-      if (Array.isArray(value)) {
-        return value[0];
-      }
-      return value;
+      // Handle array values (a repeated header): the first one is used
+      const first = Array.isArray(value) ? value[0] : value;
+      // Anything but a non-empty string counts as missing
+      return typeof first === 'string' && first.length > 0 ? first : undefined;
     }
   }
 
   return undefined;
+}
+
+function isKnownProvider(provider: unknown): provider is Provider {
+  return typeof provider === 'string' && Object.prototype.hasOwnProperty.call(providerHeaders, provider);
 }
 
 /**
@@ -152,7 +156,7 @@ const providerHeaders: Record<Provider, (headers: Headers) => SignatureData | nu
   },
 
   mailchimp: (headers) => {
-    const signature = getHeader(headers, 'x-mailchimp-signature');
+    const signature = getHeader(headers, 'x-mandrill-signature');
     if (!signature) return null;
     return { signature, rawSignature: signature };
   },
@@ -240,7 +244,9 @@ const providerHeaders: Record<Provider, (headers: Headers) => SignatureData | nu
  *
  * @param provider - The webhook provider name
  * @param headers - Request headers object
- * @returns Signature data object, or null if required headers are missing
+ * @returns Signature data object, or null if required headers are missing or
+ *   `headers` is not an object
+ * @throws WebhookConfigError for an unknown provider name
  *
  * @example
  * ```typescript
@@ -267,13 +273,14 @@ const providerHeaders: Record<Provider, (headers: Headers) => SignatureData | nu
  * ```
  */
 export function getSignature(provider: Provider, headers: Headers): SignatureData | null {
-  const extractor = providerHeaders[provider];
-
-  if (!extractor) {
-    throw new Error(`Unknown webhook provider: ${provider}`);
+  if (!isKnownProvider(provider)) {
+    throw new WebhookConfigError(`Unknown webhook provider: ${String(provider)}`);
+  }
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+    return null;
   }
 
-  return extractor(headers);
+  return providerHeaders[provider](headers);
 }
 
 /**
@@ -306,7 +313,7 @@ export function getHeaderNames(provider: Provider): Record<string, string> {
     sendgrid: { signature: 'x-twilio-email-event-webhook-signature', timestamp: 'x-twilio-email-event-webhook-timestamp' },
     paddle: { signature: 'paddle-signature' },
     intercom: { signature: 'x-hub-signature' },
-    mailchimp: { signature: 'x-mailchimp-signature' },
+    mailchimp: { signature: 'x-mandrill-signature' },
     gitlab: { token: 'x-gitlab-token', event: 'x-gitlab-event' },
     homeassistant: { token: 'x-ha-secret' },
     typeform: { signature: 'typeform-signature' },
@@ -318,5 +325,8 @@ export function getHeaderNames(provider: Provider): Record<string, string> {
     vipps: { signature: 'authorization', timestamp: 'x-ms-date', contentHash: 'x-ms-content-sha256' },
   };
 
+  if (!Object.prototype.hasOwnProperty.call(headerMap, provider)) {
+    throw new WebhookConfigError(`Unknown webhook provider: ${String(provider)}`);
+  }
   return headerMap[provider];
 }
