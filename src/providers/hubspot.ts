@@ -38,7 +38,8 @@ export const hubspot: ProviderVerifier = {
   },
 
   verify(payload, signature, secret, options) {
-    if (!payload || !signature || !secret) {
+    // An empty body is valid (e.g. GET): HubSpot signs method + uri + '' + timestamp
+    if (!signature || !secret) {
       return false;
     }
 

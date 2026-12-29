@@ -412,3 +412,16 @@ describe('HubSpot v3 URI decoding (#6)', () => {
     assert.strictEqual(verify('hubspot', body, `${sign('POST', uri, ts)},t=${ts}`, secret, { url: uri }), true);
   });
 });
+
+describe('HubSpot v3 empty body', () => {
+  // HubSpot signs method + uri + body + timestamp; a GET has an empty body
+  const secret = 'hubspot-app-secret';
+  const uri = 'https://example.com/hook?portalId=1';
+  it('verifies an empty body (string or Buffer)', () => {
+    const ts = String(Date.now());
+    const sig = createHmac('sha256', secret).update(`GET${uri}${ts}`).digest('base64');
+    assert.strictEqual(verify('hubspot', '', `${sig},t=${ts}`, secret, { url: uri, method: 'GET' }), true);
+    assert.strictEqual(verify('hubspot', Buffer.alloc(0), { 'x-hubspot-signature-v3': sig, 'x-hubspot-request-timestamp': ts }, secret, { url: uri, method: 'GET' }), true);
+    assert.strictEqual(verify('hubspot', '', `${sig},t=${ts}`, secret, { url: uri, method: 'POST' }), false);
+  });
+});
