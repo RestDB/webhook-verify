@@ -425,3 +425,36 @@ describe('HubSpot v3 empty body', () => {
     assert.strictEqual(verify('hubspot', '', `${sig},t=${ts}`, secret, { url: uri, method: 'POST' }), false);
   });
 });
+
+describe('Twilio default-port variants', () => {
+  // twilio-node checks the URL with and without the default port
+  const authToken = 'twilio-auth-token';
+  const body = 'Body=hi&From=%2B1555';
+  const sig = (u: string) => createHmac('sha1', authToken).update(`${u}BodyhiFrom+1555`).digest('base64');
+
+  it('accepts a signature over the URL with :443 when url has no port', () => {
+    assert.strictEqual(verify('twilio', body, sig('https://example.com:443/sms?x=1'), authToken, { url: 'https://example.com/sms?x=1' }), true);
+  });
+
+  it('accepts a signature over the URL without :443 when url has it', () => {
+    assert.strictEqual(verify('twilio', body, sig('https://example.com/sms'), authToken, { url: 'https://example.com:443/sms' }), true);
+  });
+
+  it('uses :80 for http', () => {
+    assert.strictEqual(verify('twilio', body, sig('http://example.com:80/sms'), authToken, { url: 'http://example.com/sms' }), true);
+    assert.strictEqual(verify('twilio', body, sig('http://example.com:443/sms'), authToken, { url: 'http://example.com/sms' }), false);
+  });
+
+  it('does not touch a non-default port', () => {
+    assert.strictEqual(verify('twilio', body, sig('https://example.com/sms'), authToken, { url: 'https://example.com:8443/sms' }), false);
+    assert.strictEqual(verify('twilio', body, sig('https://example.com:8443/sms'), authToken, { url: 'https://example.com:8443/sms' }), true);
+  });
+
+  it('applies to JSON bodies with bodySHA256 too', () => {
+    const json = '{"a":1}';
+    const hash = createHash('sha256').update(json).digest('hex');
+    const signed = `https://example.com:443/hook?bodySHA256=${hash}`;
+    const s = createHmac('sha1', authToken).update(signed).digest('base64');
+    assert.strictEqual(verify('twilio', json, s, authToken, { url: `https://example.com/hook?bodySHA256=${hash}` }), true);
+  });
+});

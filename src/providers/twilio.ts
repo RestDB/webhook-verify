@@ -15,6 +15,35 @@ function bodySha256Param(url: string): string | null {
 }
 
 /**
+ * The URL with its default port toggled: removed if present (":443" for https,
+ * ":80" for http), added if absent. null for another port or an unparseable URL.
+ * twilio-node checks both forms, since Twilio may sign either.
+ */
+function toggleDefaultPort(url: string): string | null {
+  const match = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)(.*)$/is.exec(url);
+  if (!match) {
+    return null;
+  }
+  const [, scheme, authority, rest] = match;
+  const defaultPort = scheme.toLowerCase() === 'https://' ? '443' : scheme.toLowerCase() === 'http://' ? '80' : null;
+  if (!defaultPort) {
+    return null;
+  }
+  const userInfoEnd = authority.lastIndexOf('@');
+  const userInfo = authority.slice(0, userInfoEnd + 1);
+  const hostAndPort = authority.slice(userInfoEnd + 1);
+  // A colon starts the port only after the closing bracket of an IPv6 literal
+  const portStart = hostAndPort.indexOf(':', hostAndPort.lastIndexOf(']') + 1);
+  if (portStart === -1) {
+    return `${scheme}${userInfo}${hostAndPort}:${defaultPort}${rest}`;
+  }
+  if (hostAndPort.slice(portStart + 1) === defaultPort) {
+    return `${scheme}${userInfo}${hostAndPort.slice(0, portStart)}${rest}`;
+  }
+  return null;
+}
+
+/**
  * Twilio webhook verification
  *
  * Twilio sends webhooks with an X-Twilio-Signature header containing a
@@ -30,7 +59,8 @@ function bodySha256Param(url: string): string | null {
  * - Empty body (GET, or a POST without parameters): the URL alone is signed.
  *
  * Pass the full URL, exactly as configured in Twilio, as options.url and the
- * raw body as payload.
+ * raw body as payload. As twilio-node does, the URL is also tried with the
+ * default port (443 for https, 80 for http) removed if present, or added if absent.
  *
  * @see https://www.twilio.com/docs/usage/webhooks/webhooks-security
  * @see validateRequest / validateRequestWithBody in twilio-node (src/webhooks/webhooks.ts)
@@ -46,15 +76,29 @@ export const twilio: ProviderVerifier = {
       return false;
     }
 
-    const urlSignatureMatches = (data: string) => secureCompare(computeHmacBase64('sha1', secret, data), signature);
+    // Try the URL as given, then with the default port toggled
+    const candidates = [url];
+    const toggled = toggleDefaultPort(url);
+    if (toggled !== null) {
+      candidates.push(toggled);
+    }
+    const signatureMatches = (suffix: string) => {
+      let matched = false;
+      for (const candidate of candidates) {
+        if (secureCompare(computeHmacBase64('sha1', secret, candidate + suffix), signature)) {
+          matched = true;
+        }
+      }
+      return matched;
+    };
 
     // JSON body: the URL (with bodySHA256) is signed, and the body must match the hash
     const bodyHash = bodySha256Param(url);
     if (bodyHash !== null) {
       const computedHash = createHash('sha256').update(toBuffer(payload)).digest('hex');
       const bodyMatches = secureCompare(computedHash, bodyHash.toLowerCase());
-      const signatureMatches = urlSignatureMatches(url);
-      return bodyMatches && signatureMatches;
+      const urlMatches = signatureMatches('');
+      return bodyMatches && urlMatches;
     }
 
     const body = decodeUtf8Strict(payload);
@@ -75,13 +119,13 @@ export const twilio: ProviderVerifier = {
 
     // URL + sorted name/value pairs, no separators. Default sort is code-unit order
     // (localeCompare would put "a" before "B", which Twilio does not).
-    let signatureBase = url;
+    let paramString = '';
     for (const key of [...params.keys()].sort()) {
       for (const value of [...new Set(params.get(key))].sort()) {
-        signatureBase += key + value;
+        paramString += key + value;
       }
     }
 
-    return urlSignatureMatches(signatureBase);
+    return signatureMatches(paramString);
   },
 };
