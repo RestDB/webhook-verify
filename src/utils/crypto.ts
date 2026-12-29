@@ -1,4 +1,88 @@
 import { createHmac, timingSafeEqual, createVerify, createPublicKey } from 'crypto';
+import { TextDecoder } from 'util';
+import { WebhookConfigError } from '../errors.js';
+
+/**
+ * True for a value verification can work on: a string or a Buffer. Anything else
+ * (a parsed req.body object, undefined, a number) is refused rather than turned
+ * into "[object Object]".
+ */
+export function isPayload(payload: unknown): payload is string | Buffer {
+  return typeof payload === 'string' || Buffer.isBuffer(payload);
+}
+
+/**
+ * The payload as bytes. A Buffer is used as-is, so a body with invalid UTF-8 is
+ * never decoded lossily and re-encoded (which would change the signed bytes).
+ */
+export function toBuffer(payload: string | Buffer): Buffer {
+  return typeof payload === 'string' ? Buffer.from(payload, 'utf8') : payload;
+}
+
+/**
+ * Concatenate strings (as UTF-8) and Buffers into one Buffer, for signed strings
+ * such as "<timestamp>.<body>" where the body must keep its exact bytes.
+ */
+export function concatBytes(...parts: Array<string | Buffer>): Buffer {
+  return Buffer.concat(parts.map((p) => toBuffer(p)));
+}
+
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
+
+/**
+ * Decode the payload as UTF-8, or return null if it is not valid UTF-8.
+ * Used only where the body must be parsed (JSON, form data).
+ */
+export function decodeUtf8Strict(payload: string | Buffer): string | null {
+  if (typeof payload === 'string') {
+    return payload;
+  }
+  try {
+    return strictUtf8.decode(payload);
+  } catch {
+    return null;
+  }
+}
+
+/** True for a non-empty, even-length string of hex digits */
+export function isHex(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(value);
+}
+
+/** True for a non-empty, correctly padded standard base64 string */
+export function isBase64(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(value)
+  );
+}
+
+/**
+ * Throw a WebhookConfigError unless the tolerance is a finite, non-negative number.
+ * Infinity (or NaN) would switch the timestamp check off.
+ */
+export function assertTolerance(tolerance: unknown): asserts tolerance is number {
+  if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0) {
+    throw new WebhookConfigError(
+      `tolerance must be a finite, non-negative number of seconds (got ${String(tolerance)})`
+    );
+  }
+}
+
+/**
+ * The `tolerance` option, validated, or the default when it is not set
+ */
+export function resolveTolerance(options: unknown, defaultSeconds: number): number {
+  const tolerance =
+    options && typeof options === 'object' ? (options as { tolerance?: unknown }).tolerance : undefined;
+  if (tolerance === undefined) {
+    return defaultSeconds;
+  }
+  assertTolerance(tolerance);
+  return tolerance;
+}
 
 /**
  * Compute HMAC signature of a payload
@@ -142,6 +226,7 @@ export function isTimestampValid(
   timestamp: number | string,
   toleranceSeconds: number = 300
 ): boolean {
+  assertTolerance(toleranceSeconds);
   // A string must be all digits: parseInt would read "1700000000abc" as a timestamp.
   if (typeof timestamp === 'string' && !/^\d+$/.test(timestamp)) {
     return false;

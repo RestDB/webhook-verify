@@ -1,5 +1,6 @@
 import { computeHmacBase64, secureCompare } from '../utils/crypto.js';
 import type { ProviderVerifier, TwilioOptions } from '../types.js';
+import { requireUrlOption } from '../utils/options.js';
 
 /**
  * Twilio webhook verification
@@ -15,6 +16,10 @@ import type { ProviderVerifier, TwilioOptions } from '../types.js';
  * @see https://www.twilio.com/docs/usage/security#validating-requests
  */
 export const twilio: ProviderVerifier = {
+  validateOptions(options) {
+    requireUrlOption(options, 'twilio');
+  },
+
   verify(payload, signature, secret, options?) {
     if (!payload || !signature || !secret) {
       return false;

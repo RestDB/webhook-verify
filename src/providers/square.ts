@@ -1,6 +1,7 @@
 import { createHmac } from 'crypto';
 import { secureCompare } from '../utils/crypto.js';
 import type { ProviderVerifier } from '../types.js';
+import { requireUrlOption } from '../utils/options.js';
 
 /**
  * Square webhook verification
@@ -13,6 +14,10 @@ import type { ProviderVerifier } from '../types.js';
  * @see https://developer.squareup.com/docs/webhooks/step3validate
  */
 export const square: ProviderVerifier = {
+  validateOptions(options) {
+    requireUrlOption(options, 'square');
+  },
+
   verify(payload, signature, secret, options) {
     if (!payload || !signature || !secret) {
       return false;

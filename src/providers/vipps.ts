@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'crypto';
 import { secureCompare } from '../utils/crypto.js';
 import type { ProviderVerifier, VippsOptions } from '../types.js';
+import { requireUrlOption, checkMethodOption } from '../utils/options.js';
 
 /**
  * Vipps MobilePay webhook verification
@@ -33,6 +34,11 @@ import type { ProviderVerifier, VippsOptions } from '../types.js';
  * @see https://developer.vippsmobilepay.com/docs/APIs/webhooks-api/request-authentication/
  */
 export const vipps: ProviderVerifier = {
+  validateOptions(options) {
+    requireUrlOption(options, 'vipps');
+    checkMethodOption(options, 'vipps');
+  },
+
   verify(payload, signature, secret, options) {
     if (!payload || !signature || !secret) {
       return false;

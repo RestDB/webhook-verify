@@ -134,7 +134,10 @@ export interface ProviderVerifier {
    * @param signature - The signature from the webhook header
    * @param secret - The webhook secret or public key
    * @param options - Provider-specific options
-   * @returns true if the signature is valid, false otherwise
+   * @returns true if the signature is valid, false otherwise (including for any
+   *   malformed request input)
+   * @throws WebhookConfigError for programmer errors only, such as a missing
+   *   required option
    */
   verify(
     payload: string | Buffer,
@@ -142,6 +145,14 @@ export interface ProviderVerifier {
     secret: string,
     options?: VerifyOptions
   ): boolean;
+
+  /**
+   * Check the options for programmer errors (a missing required option, an
+   * invalid value) and throw a WebhookConfigError. Called before the request
+   * is looked at, so a configuration mistake surfaces even when a request
+   * arrives without signature headers.
+   */
+  validateOptions?(options?: VerifyOptions): void;
 }
 
 /**

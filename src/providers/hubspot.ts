@@ -1,6 +1,7 @@
 import { createHmac } from 'crypto';
 import { secureCompare } from '../utils/crypto.js';
 import type { ProviderVerifier } from '../types.js';
+import { requireUrlOption, checkMethodOption } from '../utils/options.js';
 
 /**
  * HubSpot webhook verification (v3)
@@ -17,6 +18,11 @@ import type { ProviderVerifier } from '../types.js';
  * @see https://developers.hubspot.com/docs/api/webhooks/validating-requests
  */
 export const hubspot: ProviderVerifier = {
+  validateOptions(options) {
+    requireUrlOption(options, 'hubspot');
+    checkMethodOption(options, 'hubspot');
+  },
+
   verify(payload, signature, secret, options) {
     if (!payload || !signature || !secret) {
       return false;

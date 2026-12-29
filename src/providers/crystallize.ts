@@ -1,5 +1,6 @@
 import { createHmac } from 'crypto';
 import type { ProviderVerifier, CrystallizeOptions } from '../types.js';
+import { requireUrlOption, checkMethodOption } from '../utils/options.js';
 
 /**
  * Decode base64url string
@@ -52,14 +53,15 @@ function verifyJwt(token: string, secret: string): { valid: boolean; payload?: R
  * @see https://crystallize.com/learn/developer-guides/api-overview/signature-verification
  */
 export const crystallize: ProviderVerifier = {
+  validateOptions(options) {
+    requireUrlOption(options, 'crystallize');
+    checkMethodOption(options, 'crystallize');
+  },
+
   verify(payload, signature, secret, options) {
     const opts = options as CrystallizeOptions | undefined;
 
-    if (!opts?.url) {
-      throw new Error('Crystallize verification requires url option');
-    }
-
-    if (!signature || !secret) {
+    if (!opts?.url || !signature || !secret) {
       return false;
     }
 
