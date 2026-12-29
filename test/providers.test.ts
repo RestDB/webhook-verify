@@ -445,9 +445,13 @@ describe('Twilio default-port variants', () => {
     assert.strictEqual(verify('twilio', body, sig('http://example.com:443/sms'), authToken, { url: 'http://example.com/sms' }), false);
   });
 
-  it('does not touch a non-default port', () => {
-    assert.strictEqual(verify('twilio', body, sig('https://example.com/sms'), authToken, { url: 'https://example.com:8443/sms' }), false);
+  it('removes any port, as twilio-node removePort() does', () => {
+    assert.strictEqual(verify('twilio', body, sig('https://example.com/sms'), authToken, { url: 'https://example.com:8443/sms' }), true);
     assert.strictEqual(verify('twilio', body, sig('https://example.com:8443/sms'), authToken, { url: 'https://example.com:8443/sms' }), true);
+    // A different non-default port is not substituted
+    assert.strictEqual(verify('twilio', body, sig('https://example.com:9443/sms'), authToken, { url: 'https://example.com:8443/sms' }), false);
+    // A default port is only added when the URL has no port
+    assert.strictEqual(verify('twilio', body, sig('https://example.com:443/sms'), authToken, { url: 'https://example.com:8443/sms' }), false);
   });
 
   it('applies to JSON bodies with bodySHA256 too', () => {

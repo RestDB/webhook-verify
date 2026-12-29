@@ -15,32 +15,27 @@ function bodySha256Param(url: string): string | null {
 }
 
 /**
- * The URL with its default port toggled: removed if present (":443" for https,
- * ":80" for http), added if absent. null for another port or an unparseable URL.
- * twilio-node checks both forms, since Twilio may sign either.
+ * The URL with any port removed, and the URL with the default port added (":443"
+ * for https, ":80" otherwise) when it has no port. These are the two forms
+ * twilio-node's validateRequest checks (removePort / addPort). Empty for a URL
+ * without a "scheme://" prefix.
  */
-function toggleDefaultPort(url: string): string | null {
+function portVariants(url: string): string[] {
   const match = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)(.*)$/is.exec(url);
   if (!match) {
-    return null;
+    return [];
   }
   const [, scheme, authority, rest] = match;
-  const defaultPort = scheme.toLowerCase() === 'https://' ? '443' : scheme.toLowerCase() === 'http://' ? '80' : null;
-  if (!defaultPort) {
-    return null;
-  }
   const userInfoEnd = authority.lastIndexOf('@');
   const userInfo = authority.slice(0, userInfoEnd + 1);
   const hostAndPort = authority.slice(userInfoEnd + 1);
   // A colon starts the port only after the closing bracket of an IPv6 literal
   const portStart = hostAndPort.indexOf(':', hostAndPort.lastIndexOf(']') + 1);
   if (portStart === -1) {
-    return `${scheme}${userInfo}${hostAndPort}:${defaultPort}${rest}`;
+    const defaultPort = scheme.toLowerCase() === 'https://' ? ':443' : ':80';
+    return [`${scheme}${userInfo}${hostAndPort}${defaultPort}${rest}`];
   }
-  if (hostAndPort.slice(portStart + 1) === defaultPort) {
-    return `${scheme}${userInfo}${hostAndPort.slice(0, portStart)}${rest}`;
-  }
-  return null;
+  return [`${scheme}${userInfo}${hostAndPort.slice(0, portStart)}${rest}`];
 }
 
 /**
@@ -59,8 +54,10 @@ function toggleDefaultPort(url: string): string | null {
  * - Empty body (GET, or a POST without parameters): the URL alone is signed.
  *
  * Pass the full URL, exactly as configured in Twilio, as options.url and the
- * raw body as payload. As twilio-node does, the URL is also tried with the
- * default port (443 for https, 80 for http) removed if present, or added if absent.
+ * raw body as payload. As twilio-node's validateRequest does, the URL is also
+ * tried with any port removed, and with the default port (443 for https, 80
+ * otherwise) added when it has none. (twilio-node's further fallbacks, a
+ * normalised URL and a legacy-querystring form, are not tried.)
  *
  * @see https://www.twilio.com/docs/usage/webhooks/webhooks-security
  * @see validateRequest / validateRequestWithBody in twilio-node (src/webhooks/webhooks.ts)
@@ -76,12 +73,8 @@ export const twilio: ProviderVerifier = {
       return false;
     }
 
-    // Try the URL as given, then with the default port toggled
-    const candidates = [url];
-    const toggled = toggleDefaultPort(url);
-    if (toggled !== null) {
-      candidates.push(toggled);
-    }
+    // Try the URL as given, then without its port, or with the default port added
+    const candidates = [url, ...portVariants(url)];
     const signatureMatches = (suffix: string) => {
       let matched = false;
       for (const candidate of candidates) {
