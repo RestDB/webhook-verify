@@ -757,11 +757,19 @@ characters HubSpot lists (`%3A`, `%2F`, `%3F`, `%40`, `%21`, `%24`, `%27`, `%28`
 `%29`, `%2A`, `%2C`, `%3B`) are decoded before signing, as HubSpot does:
 
 ```typescript
-verify('hubspot', payload, signature, secret, {
-  url: 'https://example.com/webhook',
-  method: 'POST', // optional, defaults to 'POST'
+// With express.raw(), an empty body (e.g. a GET) leaves req.body as {}
+const body = Buffer.isBuffer(req.body) ? req.body : '';
+verify('hubspot', body, req.headers, process.env.HUBSPOT_CLIENT_SECRET, {
+  url: 'https://example.com/webhook', // fixed, as configured in HubSpot
+  method: req.method, // optional, defaults to 'POST'
 });
 ```
+
+Pass a fixed, configured webhook URL as `url` (plus the query string HubSpot
+sends, if your endpoint uses one), not one built from the incoming request's
+Host header. HubSpot's signed string has no separators between the URI, the body
+and the timestamp, so letting the request choose the URL lets characters shift
+between them.
 
 ### Vipps URL
 
