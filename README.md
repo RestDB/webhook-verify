@@ -341,9 +341,11 @@ app.post(
     // Twilio requires the full URL (with query string, including bodySHA256 for
     // JSON webhooks) exactly as configured in Twilio
     const url = `https://${req.headers.host}${req.originalUrl}`;
+    // With express.raw(), an empty body leaves req.body as {}
+    const body = Buffer.isBuffer(req.body) ? req.body : '';
     const isValid = verify(
       'twilio',
-      req.body,
+      body,
       req.headers,
       process.env.TWILIO_AUTH_TOKEN,
       { url }
@@ -448,24 +450,39 @@ app.post(
   '/webhook/mandrill',
   express.raw({ type: 'application/x-www-form-urlencoded' }),
   (req, res) => {
+    const body = Buffer.isBuffer(req.body) ? req.body : '';
     const isValid = verify(
       'mailchimp',
-      req.body, // raw form body: mandrill_events=...
+      body, // raw form body: mandrill_events=...
       req.headers, // X-Mandrill-Signature
       process.env.MANDRILL_WEBHOOK_KEY,
       // The webhook URL exactly as entered in Mailchimp Transactional
       { url: 'https://example.com/webhook/mandrill' }
     );
 
+    const rawEvents = new URLSearchParams(body.toString()).get('mandrill_events');
+
     if (!isValid) {
+      // The check request Mailchimp sends when the webhook is added is signed
+      // with a generic key, not yours: acknowledge it, but process nothing
+      if (rawEvents === '[]') {
+        return res.status(200).send('OK');
+      }
       return res.status(401).send('Invalid signature');
     }
 
-    const events = JSON.parse(new URLSearchParams(req.body.toString()).get('mandrill_events'));
+    const events = JSON.parse(rawEvents ?? '[]');
     // Process events...
   }
 );
 ```
+
+When you add a webhook URL, Mailchimp Transactional sends a check request with
+`mandrill_events=[]`, signed with the generic key `test-webhook` rather than your
+webhook's key, so it fails verification. If verification fails and the body's
+`mandrill_events` is exactly `[]`, answer 200 without processing anything, as in
+the example above. **Never add `test-webhook` as a secret** (for example in
+`additionalSecrets`): the key is public, so anyone could sign forged events with it.
 
 Mailchimp Marketing (audience) webhooks are not signed; this provider is for Mailchimp Transactional.
 
@@ -707,6 +724,10 @@ verify('crystallize', payload, signature, secret, {
   method: 'POST', // optional, defaults to 'POST'
 });
 ```
+
+Crystallize's signature tokens expire about one second after they are issued, and
+expiry is checked with no leeway (as Crystallize's own client does). Keep the
+receiving server's clock in sync (NTP), or genuine webhooks can be rejected.
 
 For GET webhooks, Crystallize adds the payload to the configured URL as query
 parameters. Pass the received URL as `url` and the configured one as `webhookUrl`:
